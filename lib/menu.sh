@@ -7,6 +7,7 @@ xl env | diagnose | check                环境 / DNS 与时间 / 检查配置
 xl node add --file spec.json             创建节点（也支持 --protocol vless --port 10001 ...）
 xl node list | show ID | delete ID       节点列表 / 查看链接及 YAML / 删除
 xl node set ID --file patch.json         修改指定字段，保留当前配置其他字段
+xl node set ID --vless-enc-mask native|xorpub|random   修改已启用 Encryption 的流量外观
 xl batch nodes.json                     批量创建，任一失败则整批回滚
 xl export ID|all yaml|link|xray|json      即时导出（all 仅支持 yaml）
 xl cert ID /absolute/fullchain /absolute/key   检查并更换证书
@@ -33,14 +34,14 @@ xl uninstall --yes                     卸载本项目服务、程序和数据
 EOF
 }
 xl_core_offline_edit() {
-    local release_file=$1 archive=$2 gen=$3 asset tag path version
+    local release_file=$1 archive=$2 gen=$3 asset tag path
     jq -e '.draft==false and (.tag_name|type)=="string"' "$release_file" >/dev/null || xl_die '离线文件必须为官方单个非草稿 Release JSON。'
     tag=$(jq -r .tag_name "$release_file")
     [[ $tag =~ ^v[0-9][0-9A-Za-z.-]+$ ]] || xl_die 'Release 版本格式无效。'
     asset=$(jq -ce --arg name "Xray-linux-$(xl_arch).zip" '.assets[]|select(.name==$name)' "$release_file") || xl_die '此发布缺少对应架构。'
     xl_verify_asset "$asset" "$archive"
-    path="$gen/core.tmp"; unzip -p "$archive" xray > "$path"; chmod 700 "$path"
-    version=$("$path" version | head -n 1); [[ $version == "Xray ${tag#v} "* ]] || xl_die '二进制版本不符。'
+    path="$gen/core.tmp"
+    xl_core_unpack "$archive" "$path" "$tag"
     local destination="$XL_STATE/cores/$tag-$(xl_arch)-$(xl_hash "$path")"
     mv "$path" "$destination"; ln -sfn "$destination" "$gen/core"; cp "$release_file" "$gen/core-release.json"
 }
@@ -96,17 +97,17 @@ xl_prompt() {
     [[ -n ${!_prompt_target} ]] || printf -v "$_prompt_target" '%s' "$_prompt_default"
 }
 xl_node_interactive() {
-    local choice protocol transport security name address port sni spec value public_port cert key
+    local choice protocol transport security name address port sni spec value public_port cert key vless_enc mask flow flow_default
     cat <<'EOF'
-1 VLESS TCP Reality Vision     2 VLESS TCP TLS Vision
-3 VLESS WS TLS                4 VLESS gRPC TLS
-5 VLESS gRPC Reality          6 VLESS XHTTP TLS
-7 VLESS XHTTP Reality         8 Trojan TCP TLS
-9 Trojan WS TLS              10 Trojan gRPC TLS
-11 Trojan gRPC Reality       12 Trojan XHTTP TLS
-13 Trojan XHTTP Reality      14 Hysteria2
-15 Shadowsocks               16 SOCKS5
-17 纯 VLESS TCP（由当前核心检查限制）
+   1 VLESS TCP Reality Vision      2 VLESS TCP TLS Vision
+   3 VLESS WS TLS                  4 VLESS gRPC TLS
+   5 VLESS gRPC Reality            6 VLESS XHTTP TLS
+   7 VLESS XHTTP Reality           8 Trojan TCP TLS
+   9 Trojan WS TLS                10 Trojan gRPC TLS
+  11 Trojan gRPC Reality          12 Trojan XHTTP TLS
+  13 Trojan XHTTP Reality         14 Hysteria2
+  15 Shadowsocks                  16 SOCKS5
+  17 纯 VLESS TCP（由当前核心检查限制）
 EOF
     xl_prompt 选择 choice 1 || return 0
     case $choice in
@@ -132,6 +133,18 @@ EOF
     if [[ $protocol == vless ]]; then
         xl_prompt 'UUID（留空自动生成）' value || return 0
         [[ -z $value ]] || spec=$(jq --arg value "$value" '.uuid=$value' <<< "$spec")
+        xl_pick_vless_enc vless_enc || return 0
+        spec=$(jq --arg mode "$vless_enc" '.vless_enc=$mode' <<< "$spec")
+        if [[ $vless_enc != none ]]; then
+            xl_pick_vless_enc_mask mask || return 0
+            spec=$(jq --arg mask "$mask" '.vless_enc_mask=$mask' <<< "$spec")
+        fi
+        if xl_vless_flow_supported "$protocol" "$transport" "$security" "$vless_enc"; then
+            flow_default=none
+            if [[ $transport == tcp && ( $security == tls || $security == reality ) ]]; then flow_default=vision; fi
+            xl_pick_vless_flow flow "$flow_default" || return 0
+            spec=$(jq --arg flow "$flow" '.flow=$flow' <<< "$spec")
+        fi
     else
         xl_prompt_secret '密码（留空自动生成）' value || return 0
         [[ -z $value ]] || spec=$(jq --arg value "$value" '.password=$value' <<< "$spec")

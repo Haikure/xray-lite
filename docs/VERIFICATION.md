@@ -1,5 +1,30 @@
 # 验收记录
 
+## 2026-12-04 核心安装版本检查
+
+在线安装/更新和离线安装原先使用 `xray version | head -n 1`，读取首行后提前关闭管道；核心继续写入时可能触发 SIGPIPE，使严格错误模式在 `[2/4]` 阶段退出。现统一通过 `xl_core_unpack` 解压、设置权限并校验版本，先完整读取版本命令输出和退出状态，再截取首行；解压、权限和执行失败均报告阶段及退出码。
+
+已通过：
+
+- `bash tests/core-install.sh`：分两次输出版本的夹具在修复前稳定触发安装失败，修复后在线和离线首次安装均成功；版本命令输出正确首行后以 42 退出、版本错误/为空、配置不接受、摘要不符、损坏压缩包和缺少 xray 文件均被拒绝。失败后当前配置、核心和回滚引用不变，临时事务与下载目录被清理。
+- `XRAY_TEST_CORE=/tmp/xray-lite-enc-core.2SDMpk1f/xray bash tests/run.sh`：包含新安装用例的完整本地回归通过；Shell 语法和 `git diff --check` 通过。
+- 使用已有官方 Xray v26.10.31（linux/amd64）Release JSON 和原始 zip，在临时目录运行两种生产安装流程，SHA-256、真实二进制版本和配置检查均通过。在线流程的下载映射到缓存文件。
+
+本轮未在用户机器或 v26.11.9 实包上复现，也未执行系统服务安装与公网下载到安装的端到端测试。测试文件沿用项目已忽略的本地 `tests/` 目录，并纳入该目录的 `run.sh`。
+
+## 2026-12-03 Encryption 流量外观
+
+新增 `vless_enc_mask` / `--vless-enc-mask native|xorpub|random`、添加向导中的外观选择及修改菜单 26。只修改外观时同步更新服务端和客户端参数，保留现有密钥、会话恢复和 padding；切换认证方式或换钥时保留已有外观。
+
+使用按官方 Release SHA-256 校验的 Xray v26.10.31（linux/amd64），通过 `XRAY_TEST_CORE=/tmp/xray-lite-enc-core.2SDMpk1f/xray bash tests/run.sh`、Shell 语法检查和 `git diff --check`。新增 `tests/enc-mask.sh` 并纳入完整回归，覆盖：
+
+- X25519 / ML-KEM-768 × native / xorpub / random 六种组合，服务端和客户端均通过真实 Xray 配置检查；分享链接往返及 Mihomo YAML 的 Encryption 参数一致。
+- 默认 native，外观切换保留密钥、会话恢复、padding 和无关配置；相同设置不换钥；切换认证和主动换钥保留外观；自定义认证组合保留全部密钥。
+- 未启用 Encryption、非 VLESS、无效或错误类型的外观参数被拒绝，配置和元数据保持原状；关闭后重新启用默认 native。
+- 菜单选择、保持当前、默认值、无效输入重试和 EOF；既有配置、协议、证书、安装入口及可靠性回归通过。
+
+测试仅使用临时状态和配置检查，没有修改宿主服务。本轮未使用真实 Mihomo 核心校验或执行公网连接测试。测试文件仍位于项目已忽略的本地 `tests/` 目录。
+
 ## 2026-11-08 main 更新与旧版迁移（0.1.3）
 
 管理脚本更新改为直接下载 `main` 源码，保留显式 `--ref`，不查询 Release 或仓库信息 API。新增 `sh install.sh --script-only`，供 0.1.0 等旧版手动迁移；仅替换管理脚本，成功后退出旧菜单重新运行 `xl`。此入口随 0.1.3 推送到 `main` 后才可通过线上安装命令使用。

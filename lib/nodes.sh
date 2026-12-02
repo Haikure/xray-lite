@@ -1,7 +1,24 @@
 #!/usr/bin/env bash
 xl_node_exists() { jq -e --arg id "xl-$2" '.inbounds[]|select(.tag==$id)' "$1/config.json" >/dev/null || xl_die "节点不存在：$2"; }
+xl_vlessenc_pair() {
+    local core=$1 method=$2 mask=${3:-native} output authentication decryption encryption
+    case $method in
+        none) printf '%s\n' '{"decryption":"none","encryption":"none"}'; return;;
+        x25519) authentication=X25519;; mlkem768) authentication=ML-KEM-768;;
+        *) xl_die 'VLESS Encryption 选项应为 none、x25519 或 mlkem768。';;
+    esac
+    output=$("$core" vlessenc 2>/dev/null) || xl_die '当前 Xray 核心不支持 xray vlessenc；请先更新核心。'
+    decryption=$(awk -F '"' -v auth="$authentication" '/^Authentication: / {active=index($0,"Authentication: " auth ",")==1} active && /"decryption":/ {print $4; exit}' <<< "$output")
+    encryption=$(awk -F '"' -v auth="$authentication" '/^Authentication: / {active=index($0,"Authentication: " auth ",")==1} active && /"encryption":/ {print $4; exit}' <<< "$output")
+    jq -cn -L "$XL_APP/lib" --arg decryption "$decryption" --arg encryption "$encryption" --arg mask "$mask" '
+      include "vlessenc"; {decryption:$decryption,encryption:$encryption} as $pair |
+      if ($pair+{protocol:"vless"}|vless_pair_valid) then $pair|vless_pair_with_mask($mask)
+      else error("无法从当前核心生成有效的 VLESS Encryption 密钥对") end' || xl_die '无法从当前核心生成 VLESS Encryption 密钥对。'
+}
 xl_node_build() {
-    local spec=$1 gen=$2 id=${3:-$(xl_id)} protocol net sec uuid password private short sni cert='' key='' cipher
+    local spec=$1 gen=$2 id=${3:-$(xl_id)} protocol net sec uuid password private short sni cert='' key='' cipher vless_enc mask pair
+    if jq -e 'has("decryption") or has("encryption")' <<< "$spec" >/dev/null; then xl_die '请用 vless_enc 选择 none、mlkem768 或 x25519；Encryption 密钥由核心自动生成。'; fi
+    if jq -e 'has("vless_enc_rotate")' <<< "$spec" >/dev/null; then xl_die 'vless_enc_rotate 仅用于修改已有节点。'; fi
     protocol=$(jq -r '.protocol // "vless"' <<< "$spec")
     [[ $protocol != hysteria2 ]] || { spec=$(jq '.protocol="hysteria"' <<< "$spec"); protocol=hysteria; }
     net=$(jq -r --arg p "$protocol" '.transport // (if $p=="hysteria" then "hysteria" else "tcp" end)' <<< "$spec")
@@ -11,6 +28,19 @@ xl_node_build() {
         vless/tcp/reality|vless/tcp/tls|vless/tcp/none|vless/ws/tls|vless/ws/none|vless/grpc/tls|vless/grpc/reality|vless/xhttp/tls|vless/xhttp/reality|trojan/tcp/tls|trojan/ws/tls|trojan/ws/none|trojan/grpc/tls|trojan/grpc/reality|trojan/xhttp/tls|trojan/xhttp/reality|hysteria/hysteria/tls|shadowsocks/tcp/none|socks/tcp/none) ;;
         *) xl_die "不支持的协议组合：$protocol/$net/$sec";;
     esac
+    vless_enc=$(jq -r '.vless_enc // "none"' <<< "$spec")
+    if [[ $protocol == vless ]]; then
+        jq -e '.vless_enc==null or .vless_enc=="none" or .vless_enc=="x25519" or .vless_enc=="mlkem768"' <<< "$spec" >/dev/null || xl_die 'VLESS Encryption 选项应为 none、x25519 或 mlkem768。'
+        if jq -e 'has("vless_enc_mask")' <<< "$spec" >/dev/null; then
+            [[ $vless_enc != none ]] || xl_die '设置流量外观前需启用 VLESS Encryption。'
+            jq -e '.vless_enc_mask=="native" or .vless_enc_mask=="xorpub" or .vless_enc_mask=="random"' <<< "$spec" >/dev/null || xl_die 'VLESS Encryption 流量外观应为 native、xorpub 或 random。'
+        fi
+        mask=$(jq -r '.vless_enc_mask // "native"' <<< "$spec")
+        pair=$(xl_vlessenc_pair "$gen/core" "$vless_enc" "$mask")
+        spec=$(jq --argjson pair "$pair" '.+$pair|del(.vless_enc,.vless_enc_mask)' <<< "$spec")
+    elif jq -e 'has("vless_enc") or has("vless_enc_mask")' <<< "$spec" >/dev/null; then
+        xl_die 'VLESS Encryption 参数仅适用于 VLESS。'
+    fi
     xl_port "$(jq -r '.port // ""' <<< "$spec")" || xl_die '需要有效的监听端口。'
     sni=$(jq -r '.sni // .public_address // "www.microsoft.com"' <<< "$spec")
     sni=${sni#[}; sni=${sni%]}
@@ -32,7 +62,7 @@ xl_node_build() {
     jq -n --argjson spec "$spec" --arg id "$id" --arg uuid "$uuid" --arg password "$password" --arg private "$private" --arg short "$short" --arg sni "$sni" --arg cert "$cert" --arg key "$key" -f "$XL_APP/lib/create.jq" > "$gen/node.tmp"
     if [[ $protocol == hysteria ]]; then xl_hy_options "$spec" "$gen/node.tmp"; fi
     xl_jq "$gen/config.json" --slurpfile node "$gen/node.tmp" '.inbounds += $node'
-    xl_jq "$gen/meta.json" --arg id "$id" --argjson o "$spec" '.nodes[$id]={name:($o.name // $id)} + ($o|{public_address,public_port}|with_entries(select(.value!=null))) | if .nodes[$id].public_port then .nodes[$id].public_port|=tonumber else . end'
+    xl_jq "$gen/meta.json" --arg id "$id" --argjson o "$spec" '.nodes[$id]={name:($o.name // $id)} + ($o|{public_address,public_port,encryption}|with_entries(select(.value!=null))) | if .nodes[$id].public_port then .nodes[$id].public_port|=tonumber else . end'
     rm -f "$gen/node.tmp"
     xl_note "节点 ID：$id"
 }
@@ -51,9 +81,67 @@ xl_node_delete_edit() {
 }
 xl_node_update_edit() {
     # Change only requested fields in the live inbound; retain manual fields.
-    local id=$1 patch=$2 gen=$3
+    local id=$1 patch=$2 gen=$3 protocol selection pair node invalid current rotate current_pair current_mask mask
     xl_node_exists "$gen" "$id"
-    jq -e 'keys - ["name","public_address","public_port","port","listen","uuid","password","username","flow","sni","path","host","service_name","short_id","private_key","target","certificate","key_file","cipher","udp","up","down","obfs_password","hop_ports"] | length==0' <<< "$patch" >/dev/null || xl_die '未知修改字段；结构修改请使用 xl config apply。'
+    if jq -e 'has("decryption") or has("encryption")' <<< "$patch" >/dev/null; then xl_die '请用 vless_enc 选择 none、mlkem768 或 x25519；Encryption 密钥由核心自动生成。'; fi
+    jq -e 'keys - ["name","public_address","public_port","port","listen","uuid","password","username","flow","sni","path","host","service_name","short_id","private_key","target","certificate","key_file","cipher","udp","up","down","obfs_password","hop_ports","vless_enc","vless_enc_rotate","vless_enc_mask"] | length==0' <<< "$patch" >/dev/null || xl_die '未知修改字段；结构修改请使用 xl config apply。'
+    node=$(jq -c --arg tag "xl-$id" '.inbounds[]|select(.tag==$tag)' "$gen/config.json")
+    protocol=$(jq -r .protocol <<< "$node")
+    if jq -e 'has("vless_enc") or has("vless_enc_rotate") or has("vless_enc_mask")' <<< "$patch" >/dev/null; then
+        [[ $protocol == vless ]] || xl_die 'VLESS Encryption 参数仅适用于 VLESS。'
+        jq -e '.vless_enc==null or .vless_enc=="none" or .vless_enc=="x25519" or .vless_enc=="mlkem768"' <<< "$patch" >/dev/null || xl_die 'VLESS Encryption 选项应为 none、x25519 或 mlkem768。'
+        jq -e '.vless_enc_rotate==null or .vless_enc_rotate==true or .vless_enc_rotate==false or .vless_enc_rotate=="true" or .vless_enc_rotate=="false"' <<< "$patch" >/dev/null || xl_die 'vless_enc_rotate 应为 true 或 false。'
+        if jq -e 'has("vless_enc_mask")' <<< "$patch" >/dev/null; then
+            jq -e '.vless_enc_mask=="native" or .vless_enc_mask=="xorpub" or .vless_enc_mask=="random"' <<< "$patch" >/dev/null || xl_die 'VLESS Encryption 流量外观应为 native、xorpub 或 random。'
+        fi
+        current_pair=$(jq -c --argjson node "$node" --arg id "$id" '{protocol:$node.protocol,decryption:($node.settings.decryption // "none"),encryption:(.nodes[$id].encryption // "none")}' "$gen/meta.json")
+        current=$(jq -r -L "$XL_APP/lib" 'include "vlessenc"; vless_enc_mode' <<< "$current_pair")
+        current_mask=$(jq -r -L "$XL_APP/lib" 'include "vlessenc"; vless_enc_mask' <<< "$current_pair")
+        selection=$(jq -r --arg current "$current" '.vless_enc // $current' <<< "$patch")
+        case $selection in none|x25519|mlkem768|custom) ;; *) xl_die 'Encryption 参数无效；请显式选择 none、x25519 或 mlkem768。';; esac
+        rotate=$(jq -r '.vless_enc_rotate==true or .vless_enc_rotate=="true"' <<< "$patch")
+        [[ $rotate != true || $selection != none ]] || xl_die '关闭 Encryption 时不能重新生成密钥。'
+        if [[ $selection == none ]] && jq -e 'has("vless_enc_mask")' <<< "$patch" >/dev/null; then xl_die '设置流量外观前需启用 VLESS Encryption。'; fi
+        mask=$(jq -r --arg current "$current_mask" '.vless_enc_mask // (if $current=="none" or $current=="invalid" then "native" else $current end)' <<< "$patch")
+        if [[ $selection == "$current" && $rotate != true ]]; then
+            if [[ $selection != none && $mask != "$current_mask" ]]; then
+                pair=$(jq -c -L "$XL_APP/lib" --arg mask "$mask" 'include "vlessenc"; vless_pair_with_mask($mask)|{decryption,encryption}' <<< "$current_pair")
+            else pair='{}'; fi
+        else
+            [[ $selection != custom ]] || xl_die '自定义认证组合不能自动换钥；请显式选择 x25519 或 mlkem768。'
+            pair=$(xl_vlessenc_pair "$gen/core" "$selection" "$mask")
+        fi
+        patch=$(jq --argjson pair "$pair" '.+$pair|del(.vless_enc,.vless_enc_rotate,.vless_enc_mask)' <<< "$patch")
+        if [[ $pair == '{}' ]]; then xl_note 'Encryption 设置未改变，保留现有密钥。'
+        else xl_note 'Encryption 变更应用成功后，请重新导出并更新客户端配置。'; fi
+    fi
+    invalid=$(jq -nr -L "$XL_APP/lib" --argjson n "$node" --argjson p "$patch" '
+      include "model";
+      ($n.streamSettings.security // "none") as $sec |
+      ($n|transport) as $net |
+      ($p|keys[]) as $k |
+      select(
+        ($k=="uuid" and $n.protocol!="vless") or
+        ($k=="password" and $n.protocol=="vless") or
+        ($k=="username" and $n.protocol!="socks") or
+        ($k=="flow" and $n.protocol!="vless") or
+        ($k=="sni" and $sec!="tls" and $sec!="reality") or
+        (($k=="path" or $k=="host") and (["ws","websocket","xhttp","splithttp"]|index($net)==null)) or
+        ($k=="service_name" and $net!="grpc") or
+        (($k=="certificate" or $k=="key_file") and $sec!="tls") or
+        ($k=="cipher" and $n.protocol!="shadowsocks") or
+        ($k=="udp" and $n.protocol!="socks") or
+        (($k=="up" or $k=="down" or $k=="obfs_password" or $k=="hop_ports") and $n.protocol!="hysteria") or
+        (($k=="target" or $k=="short_id" or $k=="private_key") and $sec!="reality") or
+        (($k=="vless_enc" or $k=="decryption" or $k=="encryption") and $n.protocol!="vless")
+      ) | $k')
+    [[ -z $invalid ]] || xl_die "字段 $invalid 不适用于当前节点（$protocol）。"
+    if jq -e 'has("target") or has("short_id") or has("private_key")' <<< "$patch" >/dev/null; then
+        jq -e --arg tag "xl-$id" '.inbounds[]|select(.tag==$tag)|.streamSettings.security=="reality"' "$gen/config.json" >/dev/null || xl_die 'Reality target、Short ID 和私钥仅适用于已启用 REALITY 的节点。'
+    fi
+    if jq -e 'has("target")' <<< "$patch" >/dev/null; then
+        jq -e '(.target|type)=="string" and (.target|length)>0' <<< "$patch" >/dev/null || xl_die 'Reality target 不能为空，应填写 host:port。'
+    fi
     xl_jq "$gen/config.json" --arg tag "xl-$id" --argjson p "$patch" '
       (.inbounds[]|select(.tag==$tag)) |= (
         if $p.port then .port=($p.port|tonumber) else . end |
@@ -62,6 +150,7 @@ xl_node_update_edit() {
         (if .streamSettings.xhttpSettings!=null then "xhttpSettings" elif .streamSettings.splithttpSettings!=null then "splithttpSettings" else "xhttpSettings" end) as $xkey |
         if $p.uuid then .settings[$u][0].id=$p.uuid else . end |
         if $p.flow!=null then .settings[$u][0].flow=$p.flow else . end |
+        if $p.decryption!=null then .settings.decryption=$p.decryption else . end |
         if $p.password then
           if .protocol=="shadowsocks" then .settings.password=$p.password
           elif .protocol=="socks" then .settings.accounts[0].pass=$p.password
@@ -76,10 +165,10 @@ xl_node_update_edit() {
         if $p.service_name then .streamSettings.grpcSettings.serviceName=$p.service_name else . end |
         if $p.short_id!=null then .streamSettings.realitySettings.shortIds[0]=$p.short_id else . end |
         if $p.private_key then .streamSettings.realitySettings.privateKey=$p.private_key else . end |
-        if $p.target then .streamSettings.realitySettings.target=$p.target else . end |
+        if $p.target then .streamSettings.realitySettings|=(del(.dest)|.target=$p.target) else . end |
         if $p.certificate then .streamSettings.tlsSettings.certificates[0].certificateFile=$p.certificate else . end |
         if $p.key_file then .streamSettings.tlsSettings.certificates[0].keyFile=$p.key_file else . end )'
-    xl_jq "$gen/meta.json" --arg id "$id" --argjson p "$patch" '.nodes[$id] += ($p|with_entries(select(.key=="name" or .key=="public_address" or .key=="public_port"))) | if .nodes[$id].public_port then .nodes[$id].public_port|=tonumber else . end'
+    xl_jq "$gen/meta.json" --arg id "$id" --argjson p "$patch" '.nodes[$id] += ($p|with_entries(select(.key=="name" or .key=="public_address" or .key=="public_port" or .key=="encryption"))) | if .nodes[$id].public_port then .nodes[$id].public_port|=tonumber else . end'
     if jq -e 'has("up") or has("down") or has("obfs_password") or has("hop_ports")' <<< "$patch" >/dev/null; then
         jq --arg tag "xl-$id" '.inbounds[]|select(.tag==$tag)' "$gen/config.json" > "$gen/node.tmp"
         xl_hy_options "$patch" "$gen/node.tmp"

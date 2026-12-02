@@ -25,7 +25,7 @@ xl_menu_header() {
     if [[ -t 1 && ${TERM:-dumb} != dumb && -z ${NO_COLOR:-} ]]; then printf '\033[0m'; fi
     cat <<'EOF'
   节点管理
-   1 添加节点       2 Argo 隧道       3 查看节点
+   1 添加节点       2 Argo 隧道      3 查看节点
    4 删除节点       5 修改节点      20 批量创建
   服务管理
    6 重启服务       7 停止服务       8 运行状态
@@ -71,20 +71,115 @@ xl_pick_node() {
         printf -v "$_pick_target" '%s' "${_pick_ids[10#$_pick_selection-1]}"
     else printf -v "$_pick_target" '%s' "$_pick_selection"; fi
 }
+xl_vless_enc_label() {
+    case $1 in
+        none) printf '关闭';; mlkem768) printf 'ML-KEM-768（后量子认证）';; x25519) printf 'X25519';;
+        custom) printf '自定义认证组合';; *) printf '参数不完整或格式无效';;
+    esac
+}
+xl_pick_vless_enc() {
+    local _enc_target=$1 _enc_default=${2:-0} _enc_choice _enc_mode _enc_keep=0
+    printf '%s\n' 'VLESS Encryption：' '   0 关闭' '   1 ML-KEM-768（后量子认证）' '   2 X25519'
+    if [[ $_enc_default == keep ]]; then _enc_keep=1; _enc_default=3; printf '%s\n' '   3 保持当前'; fi
+    while :; do
+        xl_prompt 选择 _enc_choice "$_enc_default" || return 1
+        case $_enc_choice in
+            0) _enc_mode=none;; 1) _enc_mode=mlkem768;; 2) _enc_mode=x25519;;
+            3) if (( _enc_keep )); then _enc_mode=keep; else xl_note 'VLESS Encryption 选项无效。'; continue; fi;;
+            *) xl_note 'VLESS Encryption 选项无效。'; continue;;
+        esac
+        printf -v "$_enc_target" '%s' "$_enc_mode"
+        return 0
+    done
+}
+xl_pick_vless_enc_mask() {
+    local _mask_target=$1 _mask_default=${2:-native} _mask_choice _mask_value _mask_keep=0
+    printf '%s\n' 'Encryption 流量外观：' '   0 native（原始格式）' '   1 xorpub（混淆公钥）' '   2 random（全随机，不支持 Splice 加速）'
+    case $_mask_default in
+        native) _mask_default=0;; xorpub) _mask_default=1;; random) _mask_default=2;;
+        keep) _mask_keep=1; _mask_default=3; printf '%s\n' '   3 保持当前';;
+    esac
+    while :; do
+        xl_prompt 选择 _mask_choice "$_mask_default" || return 1
+        case $_mask_choice in
+            0) _mask_value=native;; 1) _mask_value=xorpub;; 2) _mask_value=random;;
+            3) if (( _mask_keep )); then _mask_value=keep; else xl_note 'Encryption 流量外观选项无效。'; continue; fi;;
+            *) xl_note 'Encryption 流量外观选项无效。'; continue;;
+        esac
+        printf -v "$_mask_target" '%s' "$_mask_value"
+        return 0
+    done
+}
+xl_vless_flow_supported() {
+    local protocol=$1 transport=$2 security=$3 encryption=${4:-none}
+    [[ $protocol == vless ]] && [[ $encryption != none || ( $transport == tcp && ( $security == tls || $security == reality ) ) ]]
+}
+xl_pick_vless_flow() {
+    local _flow_target=$1 _flow_default=${2:-none} _flow_choice _flow_value _flow_keep=0
+    printf '%s\n' 'VLESS flow：' '   0 关闭' '   1 Vision（xtls-rprx-vision）'
+    if [[ $_flow_default == keep ]]; then
+        _flow_keep=1; _flow_default=2
+        printf '%s\n' '   2 保持当前'
+    else
+        [[ $_flow_default != vision ]] || _flow_default=1
+        [[ $_flow_default != none ]] || _flow_default=0
+    fi
+    while :; do
+        xl_prompt 选择 _flow_choice "$_flow_default" || return 1
+        case $_flow_choice in
+            0) _flow_value='';;
+            1) _flow_value=xtls-rprx-vision;;
+            2) if (( _flow_keep )); then _flow_value=keep; else xl_note 'VLESS flow 选项无效。'; continue; fi;;
+            *) xl_note 'VLESS flow 选项无效。'; continue;;
+        esac
+        printf -v "$_flow_target" '%s' "$_flow_value"
+        return 0
+    done
+}
+xl_reality_target_host() {
+    local _target_host=$1
+    if [[ $_target_host == \[*\]* ]]; then
+        _target_host=${_target_host#\[}; _target_host=${_target_host%%\]*}
+    elif [[ $_target_host =~ ^[^:]+:[0-9]+$ ]]; then
+        _target_host=${_target_host%:*}
+    fi
+    printf '%s\n' "$_target_host"
+}
 xl_node_edit_interactive() {
-    local id=${1:-} choice field value patch model
+    local id=${1:-} choice field value patch model protocol transport security vless_enc mask flow flow_default sync target_host
     [[ -n $id ]] || xl_pick_node id || return 0
     while :; do
-        model=$(xl_read xl_snapshot "$id") || return 1
-        printf '\n修改：%s · %s / %s / %s\n' "$(jq -r .name <<< "$model")" "$(jq -r .protocol <<< "$model")" "$(jq -r .transport <<< "$model")" "$(jq -r .security <<< "$model")"
-        cat <<'EOF'
- 1 名称         2 公网地址     3 监听端口     4 公网端口
- 5 UUID         6 密码        7 SOCKS用户名 8 SNI
- 9 传输路径    10 Host       11 gRPC服务名 12 证书和私钥
-13 Reality目标 14 Short ID   15 Reality私钥
-16 SS算法      17 SOCKS UDP  18 HY2上传Mbps 19 HY2下载Mbps
-20 Salamander  21 HY2跳跃端口 22 JSON文件   0 返回
-EOF
+        model=$(xl_read xl_node_edit_snapshot "$id") || return 1
+        protocol=$(jq -r .protocol <<< "$model"); transport=$(jq -r .transport <<< "$model"); security=$(jq -r .security <<< "$model")
+        vless_enc=$(jq -r .vless_enc <<< "$model"); flow=$(jq -r .flow <<< "$model")
+        mask=$(jq -r '.vless_enc_mask // "none"' <<< "$model")
+        if [[ $protocol == hysteria && $transport == hysteria ]]; then
+            [[ $security != tls ]] || security=TLS
+            printf '\n修改：%s · Hysteria2 / %s\n' "$(jq -r .name <<< "$model")" "$security"
+        else
+            printf '\n修改：%s · %s / %s / %s\n' "$(jq -r .name <<< "$model")" "$protocol" "$transport" "$security"
+        fi
+        if [[ $security == reality ]]; then printf '当前 Reality target：%s\n' "$(jq -r '.target // "未设置"' <<< "$model")"; fi
+        if [[ $protocol == vless ]]; then printf '当前 Encryption：%s · 外观：%s · flow：%s\n' "$(xl_vless_enc_label "$vless_enc")" "$mask" "${flow:-未启用}"; fi
+        printf '%s\n' '   1 名称                2 公网地址            3 监听端口            4 公网端口'
+        if [[ $protocol == vless ]]; then printf '%s\n' '   5 UUID'; else printf '%s\n' '   6 密码'; fi
+        if [[ $protocol == socks ]]; then printf '%s\n' '   7 SOCKS用户名        17 SOCKS UDP'; fi
+        if [[ $security == tls || $security == reality ]]; then printf '%s\n' '   8 SNI'; fi
+        case $transport in
+            ws|xhttp) printf '%s\n' '   9 传输路径           10 Host';;
+            grpc) printf '%s\n' '  11 gRPC服务名';;
+        esac
+        if [[ $security == tls ]]; then printf '%s\n' '  12 证书和私钥'; fi
+        if [[ $security == reality ]]; then printf '%s\n' '  13 Reality目标        14 Short ID           15 Reality私钥'; fi
+        if [[ $protocol == shadowsocks ]]; then printf '%s\n' '  16 SS算法'; fi
+        if [[ $protocol == hysteria ]]; then printf '%s\n' '  18 HY2上传Mbps        19 HY2下载Mbps        20 Salamander         21 HY2跳跃端口'; fi
+        printf '%s\n' '  22 JSON文件            0 返回'
+        if [[ $protocol == vless ]]; then
+            printf '%s\n' '  23 VLESS Encryption'
+            if xl_vless_flow_supported "$protocol" "$transport" "$security" "$vless_enc"; then printf '%s\n' '  24 VLESS flow'; fi
+            if [[ $vless_enc == mlkem768 || $vless_enc == x25519 ]]; then printf '%s\n' '  25 重新生成 Encryption 密钥（旧链接失效）'; fi
+            if [[ $mask == native || $mask == xorpub || $mask == random ]]; then printf '%s\n' '  26 Encryption 流量外观'; fi
+        fi
         xl_prompt 选择 choice 0 || return 0
         case $choice in
             0) return 0;;
@@ -92,12 +187,61 @@ EOF
             5) field=uuid;; 6) field=password;; 7) field=username;; 8) field=sni;;
             9) field=path;; 10) field=host;; 11) field=service_name;;
             12) local cert key; xl_prompt '完整证书链绝对路径' cert || return 0; xl_prompt '私钥绝对路径' key || return 0; bash "$XL_APP/xl" cert "$id" "$cert" "$key" || true; continue;;
-            13) field=target;; 14) field=short_id;; 15) field=private_key;; 16) field=cipher;;
+            13)
+                [[ $security == reality ]] || { xl_note '当前节点未启用 REALITY。'; continue; }
+                xl_prompt 'Reality target（域名或 IP:端口）' value || return 0
+                if [[ $transport == xhttp ]]; then xl_prompt '同步 SNI 和 XHTTP Host？y/N' sync n || return 0
+                else xl_prompt '同步 SNI？y/N' sync n || return 0; fi
+                patch=$(jq -cn --arg target "$value" '{target:$target}')
+                case $sync in
+                    y|Y|yes|YES)
+                        target_host=$(xl_reality_target_host "$value")
+                        patch=$(jq -cn --arg target "$value" --arg host "$target_host" --arg transport "$transport" '{target:$target,sni:$host} + (if $transport=="xhttp" then {host:$host} else {} end)')
+                        ;;
+                esac
+                xl_menu_file_command "$patch" node set "$id" || true
+                continue;;
+            14) [[ $security == reality ]] || { xl_note '当前节点未启用 REALITY。'; continue; }; field=short_id;;
+            15) [[ $security == reality ]] || { xl_note '当前节点未启用 REALITY。'; continue; }; field=private_key;; 16) field=cipher;;
             17) field=udp;; 18) field=up;; 19) field=down;; 20) field=obfs_password;; 21) field=hop_ports;;
             22) xl_prompt '修改 JSON 文件' value || return 0; bash "$XL_APP/xl" node set "$id" --file "$value" || true; continue;;
+            23)
+                [[ $protocol == vless ]] || { xl_note '仅 VLESS 节点支持此选项。'; continue; }
+                xl_pick_vless_enc value keep || return 0
+                [[ $value != keep ]] || continue
+                if [[ $value == "$vless_enc" ]]; then xl_note 'Encryption 模式未改变，保留现有密钥。'; continue; fi
+                patch=$(jq -cn --arg value "$value" '{vless_enc:$value}')
+                xl_menu_file_command "$patch" node set "$id" || true
+                continue;;
+            24)
+                xl_vless_flow_supported "$protocol" "$transport" "$security" "$vless_enc" || { xl_note '当前 VLESS 组合不支持此 flow 选项。'; continue; }
+                flow_default=none
+                [[ $flow != xtls-rprx-vision ]] || flow_default=vision
+                xl_pick_vless_flow value keep || return 0
+                [[ $value != keep ]] || continue
+                [[ $value != "$flow" ]] || { xl_note 'VLESS flow 未改变。'; continue; }
+                patch=$(jq -cn --arg flow "$value" '{flow:$flow}')
+                xl_menu_file_command "$patch" node set "$id" || true
+                continue;;
+            25)
+                [[ $protocol == vless && ( $vless_enc == mlkem768 || $vless_enc == x25519 ) ]] || { xl_note '请先选择并启用 VLESS Encryption 模式。'; continue; }
+                patch=$(jq -cn --arg mode "$vless_enc" '{vless_enc:$mode,vless_enc_rotate:true}')
+                xl_menu_file_command "$patch" node set "$id" || true
+                continue;;
+            26)
+                [[ $protocol == vless && ( $mask == native || $mask == xorpub || $mask == random ) ]] || { xl_note '请先启用有效的 VLESS Encryption。'; continue; }
+                xl_pick_vless_enc_mask value keep || return 0
+                [[ $value != keep ]] || continue
+                [[ $value != "$mask" ]] || { xl_note 'Encryption 流量外观未改变。'; continue; }
+                patch=$(jq -cn --arg value "$value" '{vless_enc_mask:$value}')
+                xl_menu_file_command "$patch" node set "$id" || true
+                continue;;
             *) xl_note '选择无效。'; continue;;
         esac
-        case $field in password|private_key|obfs_password) xl_prompt_secret '新值（输入隐藏）' value || return 0;; *) xl_prompt "新值 $field" value || return 0;; esac
+        case $field in
+            password|private_key|obfs_password) xl_prompt_secret '新值（输入隐藏）' value || return 0;;
+            *) xl_prompt "新值 $field" value || return 0;;
+        esac
         patch=$(jq -cn --arg key "$field" --arg value "$value" '{($key):$value}')
         xl_menu_file_command "$patch" node set "$id" || true
     done
@@ -105,7 +249,9 @@ EOF
 xl_forward_interactive() {
     local choice id port target target_port protocol engine spec
     cat <<'EOF'
- 1 添加/修改规则   2 查看规则   3 删除规则   4 切换引擎   0 返回
+   1 添加/修改规则             2 查看规则
+   3 删除规则                  4 切换引擎
+   0 返回
 EOF
     xl_prompt 选择 choice 0 || return 0
     case $choice in
@@ -132,7 +278,7 @@ xl_dns_interactive() (
 )
 xl_nat_interactive() (
     local choice address mappings='[]' local_port public_port protocol file
-    printf '\n1 配置 NAT 映射   2 查看当前声明   3 关闭 NAT 模式   0 返回\n'
+    printf '%s\n' '' '   1 配置 NAT 映射             2 查看当前声明' '   3 关闭 NAT 模式             0 返回'
     xl_prompt 选择 choice 0 || return 0
     case $choice in 0) return;; 2) bash "$XL_APP/xl" nat show; return;; 1|3) ;; *) xl_note '选择无效。'; return 1;; esac
     file=$(mktemp); trap 'rm -f -- "$file"' EXIT
@@ -155,7 +301,7 @@ xl_nat_interactive() (
 )
 xl_argo_interactive() {
     local choice id kind hostname tunnel credentials spec
-    printf '\n1 安装/更新 cloudflared   2 添加隧道   3 查看隧道   4 删除隧道   0 返回\n'
+    printf '%s\n' '' '   1 安装/更新 cloudflared     2 添加隧道' '   3 查看隧道                  4 删除隧道' '   0 返回'
     xl_prompt 选择 choice 0 || return 0
     case $choice in 0) return;; 1) bash "$XL_APP/xl" argo install; return;; 3) bash "$XL_APP/xl" argo list; return;; 2|4) ;; *) xl_note '选择无效。'; return 1;; esac
     xl_pick_node id || return 0

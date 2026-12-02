@@ -48,6 +48,15 @@ xl_verify_asset() {
     digest=${digest#sha256:}
     [[ $(xl_hash "$archive") == "${digest,,}" ]] || xl_die '下载摘要不符；停止更新。'
 }
+xl_core_unpack() {
+    local archive=$1 binary=$2 tag=$3 version
+    unzip -p "$archive" xray > "$binary" || xl_die "解压 Xray 核心失败（退出码 $?）。"
+    chmod 700 "$binary" || xl_die "设置 Xray 核心执行权限失败（退出码 $?）。"
+    # Read all output before taking the first line; head can cause SIGPIPE with pipefail.
+    version=$("$binary" version) || xl_die "Xray 版本检查失败（退出码 $?）。"
+    version=${version%%$'\n'*}
+    [[ $version == "Xray ${tag#v} "* ]] || xl_die "二进制版本与官方发布不符：期望 $tag，实际 ${version:-无版本输出}。"
+}
 xl_core_edit() (
     local gen=$1 stage release_status
     stage=$(mktemp -d "$XL_STATE/core-check.XXXXXXXX")
@@ -61,7 +70,7 @@ xl_core_edit() (
     xl_core_install_release "$stage/release.json" "$gen"
 )
 xl_core_install_release() (
-    local release_file=$1 gen=$2 release asset tag arch stage path version
+    local release_file=$1 gen=$2 release asset tag arch stage path
     stage=$(mktemp -d "$XL_STATE/core-download.XXXXXXXX")
     trap 'rm -rf -- "$stage"' EXIT
     release=$(cat "$release_file"); tag=$(jq -r .tag_name <<< "$release"); arch=$(xl_arch)
@@ -72,9 +81,7 @@ xl_core_install_release() (
     xl_download "$(jq -r .browser_download_url <<< "$asset")" "$stage/core.zip"
     xl_note '[2/4] 校验 SHA-256、解压并验证二进制版本…'
     xl_verify_asset "$asset" "$stage/core.zip"
-    unzip -p "$stage/core.zip" xray > "$stage/xray"; chmod 700 "$stage/xray"
-    version=$("$stage/xray" version | head -n 1)
-    [[ $version == "Xray ${tag#v} "* ]] || xl_die "二进制版本与官方发布不符：$tag"
+    xl_core_unpack "$stage/core.zip" "$stage/xray" "$tag"
     xl_note '[3/4] 使用新核心检查当前配置…'
     timeout 30 "$stage/xray" run -test -config "$gen/config.json" >&2 || xl_die '新核心不接受当前配置，保留旧核心。'
     path="$XL_STATE/cores/$tag-$arch-$(xl_hash "$stage/xray")"

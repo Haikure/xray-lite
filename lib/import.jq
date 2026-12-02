@@ -15,7 +15,7 @@ input | capture("^(?<scheme>[a-zA-Z0-9]+)://(?<body>[^#]*)(?:#(?<name>.*))?$") a
 ($q.type // "tcp") as $net |
 ($q.security // (if $url.scheme=="trojan" or $url.scheme=="hysteria2" or $url.scheme=="hy2" then "tls" else "none" end)) as $sec |
 {protocol:(if $url.scheme=="ss" then "shadowsocks" elif $url.scheme=="socks5" then "socks" elif $url.scheme=="hy2" or $url.scheme=="hysteria2" then "hysteria" else $url.scheme end),
- settings:(if $url.scheme=="vless" then {vnext:[{address:$server,port:$port,users:[{id:($a.auth|urldecode),encryption:"none",flow:($q.flow // "")}]}]}
+ settings:(if $url.scheme=="vless" then {vnext:[{address:$server,port:$port,users:[{id:($a.auth|urldecode),encryption:($q.encryption // "none"),flow:($q.flow // "")}]}]}
  elif $url.scheme=="trojan" then {servers:[{address:$server,port:$port,password:($a.auth|urldecode)}]}
  elif $url.scheme=="hysteria2" or $url.scheme=="hy2" then {version:2,address:$server,port:$port}
  elif $url.scheme=="ss" then ($a.auth|gsub("-";"+")|gsub("_";"/")|@base64d|capture("^(?<method>[^:]+):(?<password>.*)$")) as $ss | {servers:[{address:$server,port:$port,method:$ss.method,password:$ss.password}]}

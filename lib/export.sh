@@ -2,7 +2,7 @@
 xl_snapshot() {
     local id=$1 gen=${2:-$XL_GEN} model public argo cert='{"status":"none","skip_verify":false,"fingerprint":"","pin_base64":""}'
     xl_node_exists "$gen" "$id"
-    model=$(jq -c -L "$XL_APP/lib" --slurpfile m "$gen/meta.json" --arg id "$id" 'include "model"; snapshot($m[0];$id)' "$gen/config.json")
+    model=$(jq -c -L "$XL_APP/lib" --slurpfile m "$gen/meta.json" --arg id "$id" 'include "model"; include "vlessenc"; snapshot($m[0];$id)|.vless_enc=vless_enc_mode|.vless_enc_mask=vless_enc_mask' "$gen/config.json")
     public=''
     if [[ $(jq -r .security <<< "$model") == reality ]]; then public=$(xl_reality_public "$(jq -r .private_key <<< "$model")"); [[ -n $public ]] || xl_die 'Reality 私钥无效。'; fi
     if [[ $(jq -r .security <<< "$model") == tls ]]; then cert=$(xl_cert_inspect "$(jq -r .certificate <<< "$model")" "$(jq -r .sni <<< "$model")"); fi
@@ -17,13 +17,27 @@ xl_snapshot() {
     if [[ -n $argo ]]; then model=$(jq -c --arg host "$argo" '.origin_cert=.cert|.server=$host|.port=443|.public_ports=[443]|.sni=$host|.security="tls"|.alpn=["http/1.1"]|.cert={status:"trusted",skip_verify:false,fingerprint:"",pin_base64:"",reason:"Argo 公网 TLS 由 Cloudflare 管理"}|.ws.headers.Host=$host|.stream.security="tls"|.stream.wsSettings.host=$host|.stream.wsSettings.headers.Host=$host|.stream.tlsSettings.alpn=["http/1.1"]' <<< "$model"); fi
     printf '%s\n' "$model"
 }
-xl_client_outbound() { jq -f "$XL_APP/lib/client.jq"; }
+xl_node_edit_snapshot() {
+    local id=$1 gen=${2:-$XL_GEN}
+    xl_node_exists "$gen" "$id"
+    jq -c -L "$XL_APP/lib" --slurpfile m "$gen/meta.json" --arg id "$id" 'include "model"; include "vlessenc"; edit_snapshot($m[0];$id)|.vless_enc=vless_enc_mode|.vless_enc_mask=vless_enc_mask|del(.decryption,.encryption)' "$gen/config.json"
+}
+xl_vless_pair_valid() { jq -e -L "$XL_APP/lib" 'include "vlessenc"; vless_pair_valid'; }
+xl_client_outbound() {
+    local model; model=$(cat)
+    xl_vless_pair_valid <<< "$model" >/dev/null || xl_die '此 VLESS 节点的 Encryption 参数不完整、格式无效或认证类型不一致；请通过加密模式选择重新生成。'
+    jq -f "$XL_APP/lib/client.jq" <<< "$model"
+}
 xl_client_config_model() {
     local outbound; outbound=$(xl_client_outbound)
     jq -n --argjson o "$outbound" '{log:{loglevel:"warning"},inbounds:[{listen:"127.0.0.1",port:10808,protocol:"socks",settings:{udp:true}}],outbounds:[$o]}'
 }
 xl_client_json() { xl_snapshot "$1" | xl_client_config_model; }
-xl_mihomo_object() { jq -e -f "$XL_APP/lib/mihomo.jq"; }
+xl_mihomo_object() {
+    local model; model=$(cat)
+    xl_vless_pair_valid <<< "$model" >/dev/null || xl_die '此 VLESS 节点的 Encryption 参数不完整、格式无效或认证类型不一致；请通过加密模式选择重新生成。'
+    jq -e -f "$XL_APP/lib/mihomo.jq" <<< "$model"
+}
 xl_yaml_node() {
     # YAML accepts JSON values; a JSON flow mapping is a valid YAML list item.
     local object
@@ -40,6 +54,11 @@ xl_share_model() {
         vless|trojan)
             query="security=$security&type=$transport"
             for key in sni flow; do value=$(jq -r --arg k "$key" '.[$k]' <<< "$model"); [[ -z $value ]] || query+="&$key=$(xl_uri "$value")"; done
+            if [[ $proto == vless ]]; then
+                xl_vless_pair_valid <<< "$model" >/dev/null || { xl_note '此 VLESS 节点的 Encryption 参数不完整、格式无效或认证类型不一致；请通过加密模式选择重新生成。'; return 1; }
+                value=$(jq -r '.encryption // "none"' <<< "$model")
+                query+="&encryption=$(xl_uri "$value")"
+            fi
             if [[ $(jq '.alpn|length' <<< "$model") -gt 0 ]]; then query+="&alpn=$(xl_uri "$(jq -r '.alpn|join(",")' <<< "$model")")"; fi
             if [[ $security == reality ]]; then query+="&pbk=$(xl_uri "$(jq -r .public_key <<< "$model")")&sid=$(jq -r .short_id <<< "$model")&fp=chrome"; fi
             if [[ $security == tls ]]; then
@@ -71,7 +90,7 @@ xl_share_model() {
 }
 xl_node_show() {
     local id=$1 model; model=$(xl_snapshot "$id")
-    jq 'del(.stream,.inbound)' <<< "$model"
+    jq 'del(.stream,.inbound,.decryption)' <<< "$model"
     printf '运行状态：%s\n\n分享链接：\n' "$(xl_runtime_state "$XL_GEN")"
     xl_share_model "$model" || true
     printf '\nClash / Mihomo 单节点 YAML：\n'
@@ -90,5 +109,5 @@ xl_export() {
         printf '%s' "$result"; return
     fi
     model=$(xl_snapshot "$id")
-    case $format in yaml) xl_yaml_node <<< "$model";; link) xl_share_model "$model";; xray) xl_client_config_model <<< "$model";; json) jq 'del(.stream,.inbound)' <<< "$model";; *) xl_die '格式：yaml / link / xray / json';; esac
+    case $format in yaml) xl_yaml_node <<< "$model";; link) xl_share_model "$model";; xray) xl_client_config_model <<< "$model";; json) jq 'del(.stream,.inbound,.decryption)' <<< "$model";; *) xl_die '格式：yaml / link / xray / json';; esac
 }

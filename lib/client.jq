@@ -10,7 +10,7 @@ def stream:
   else . end;
 . as $n |
 {tag:("xl-out-"+.id),protocol:.protocol,
- settings:(if .protocol=="vless" then {vnext:[{address:.server,port:.port,users:[{id:.uuid,encryption:"none",flow:.flow}]}]}
+ settings:(if .protocol=="vless" then {vnext:[{address:.server,port:.port,users:[{id:.uuid,encryption:(.encryption // "none"),flow:.flow}]}]}
    elif .protocol=="trojan" then {servers:[{address:.server,port:.port,password:.password}]}
    elif .protocol=="hysteria" then {version:2,address:.server,port:.port}
    elif .protocol=="shadowsocks" then {servers:[{address:.server,port:.port,method:.cipher,password:.password}]}
