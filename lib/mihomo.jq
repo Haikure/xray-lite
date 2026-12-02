@@ -27,7 +27,7 @@ if .grpc.multiMode==true then error("Mihomo 无法表达 gRPC multiMode，使用
 {name:.name,server:.server,port:.port} +
 if .protocol=="vless" or .protocol=="trojan" then
   if .protocol=="trojan" and .transport=="xhttp" then error("Mihomo 仅支持 VLESS-XHTTP；Trojan-XHTTP 使用 Xray JSON") else
-  (if .protocol=="vless" then {type:"vless",uuid:.uuid,udp:true} + (if .flow!="" then {flow:.flow} else {} end)
+  (if .protocol=="vless" then {type:"vless",uuid:.uuid,udp:true} + (if .flow!="" then {flow:.flow} else {} end) + (if .encryption!="none" and .encryption!="" then {encryption:.encryption} else {} end)
    else {type:"trojan",password:.password,udp:true} end) + tls +
   (if .sni!="" then (if .protocol=="vless" then {servername:.sni} else {sni:.sni} end) else {} end) +
   (if .transport=="ws" then {network:"ws","ws-opts":{path:(.ws.path // "/"),headers:(.ws.headers // {})}}

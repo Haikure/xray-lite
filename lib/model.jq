@@ -1,3 +1,4 @@
+# Keep this module self-contained: jq 1.8.2 can abort on transitive includes.
 # Xray config is authoritative. Only presentation and public endpoints use metadata.
 def users: .settings.clients // .settings.users // [];
 def transport:
@@ -35,10 +36,20 @@ def snapshot($meta;$id):
    transport:($i|transport),security:($s.security // "none"),
    uuid:($users[0].id // ""),password:($users[0].password // $users[0].auth // $i.settings.password // $i.settings.accounts[0].pass // ""),
    username:($i.settings.accounts[0].user // ""),flow:($users[0].flow // ""),
+   decryption:($i.settings.decryption|if .==null then "none" else . end),encryption:($m.encryption|if .==null then "none" else . end),
    cipher:($i.settings.method // ""),udp:($wire|index("udp")!=null),
    sni:(if $s.security=="reality" then $r.serverNames[0] // "" else $tls.serverName // "" end),
+   target:($r.target // $r.dest // ""),
    alpn:($tls.alpn // []),short_id:($r.shortIds[0] // ""),private_key:($r.privateKey // ""),
    certificate:($tls.certificates[0].certificateFile // ""),key_file:($tls.certificates[0].keyFile // ""),
    ws:(($s.wsSettings // {})|.headers.Host=(.host // .headers.Host // "")),grpc:($s.grpcSettings // {}),xhttp:($s.xhttpSettings // $s.splithttpSettings // {}),
    hysteria:($s.hysteriaSettings // {}),finalmask:($s.finalmask // {}),
    stream:$s,inbound:$i,user_count:($users|length),client_fingerprint:"chrome"};
+
+def edit_snapshot($meta;$id):
+  .inbounds[] | select(.tag==("xl-"+$id)) | . as $i |
+  ($i|users) as $users |
+  {name:($meta.nodes[$id].name // $id),protocol:$i.protocol,transport:($i|transport),
+   security:($i.streamSettings.security // "none"),flow:($users[0].flow // ""),
+   target:($i.streamSettings.realitySettings.target // $i.streamSettings.realitySettings.dest // ""),
+   decryption:($i.settings.decryption // "none"),encryption:($meta.nodes[$id].encryption // "none")};

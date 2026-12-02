@@ -56,6 +56,7 @@ xl_validate_certificates() {
 xl_cert_replace_edit() {
     local id=$1 cert=$2 key=$3 gen=$4
     xl_node_exists "$gen" "$id"
+    jq -e --arg tag "xl-$id" '.inbounds[]|select(.tag==$tag)|.streamSettings.security=="tls"' "$gen/config.json" >/dev/null || xl_die '当前源站未启用 TLS，不能更换证书。'
     [[ $cert == /* && $key == /* ]] || xl_die '请使用绝对路径。'
     xl_jq "$gen/config.json" --arg id "xl-$id" --arg cert "$cert" --arg key "$key" \
         '(.inbounds[]|select(.tag==$id)|.streamSettings.tlsSettings.certificates)=[{certificateFile:$cert,keyFile:$key}]'

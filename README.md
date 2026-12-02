@@ -42,7 +42,7 @@ xl
 
 ```text
 ════════════════════════════════════════════════
-  xray-lite v0.1.3 · Xray-core：26.10.21
+  xray-lite v0.1.4 · Xray-core：26.10.21
   Haikure/xray-lite
   服务：运行中  节点：3  模式：systemd
 ════════════════════════════════════════════════
@@ -103,7 +103,23 @@ xl export 节点ID xray > client.json
 xl export all yaml > proxies.yaml
 ```
 
-涉及密码时建议用权限 600 的 JSON 文件，`xl node add --file spec.json` / `xl node set ID --file patch.json`，避免把密码保留在命令历史。JSON 字段见 [示例](examples/)。支持 `name`、`public_address`、`public_port`、`listen`、`port`、`protocol`、`transport`、`security`、`uuid`、`password`、`sni`、`certificate`、`key_file`、`path`、`host`、`service_name`、`flow`、`cipher`、`username`、`udp`、`private_key`、`short_id`、`target`、`up`、`down`、`obfs_password`、`hop_ports`。带宽单位 Mbps。省略认证自动生成；TLS 未提供证书时生成含 SNI SAN 的自签证书。默认 Shadowsocks 为 SS2022 AES-128。
+涉及密码时建议用权限 600 的 JSON 文件，`xl node add --file spec.json` / `xl node set ID --file patch.json`，避免把密码保留在命令历史。JSON 字段见 [示例](examples/)。支持 `name`、`public_address`、`public_port`、`listen`、`port`、`protocol`、`transport`、`security`、`uuid`、`password`、`sni`、`certificate`、`key_file`、`path`、`host`、`service_name`、`flow`、`vless_enc`、`vless_enc_mask`、`cipher`、`username`、`udp`、`private_key`、`short_id`、`target`、`up`、`down`、`obfs_password`、`hop_ports`。带宽单位 Mbps。省略认证自动生成；TLS 未提供证书时生成含 SNI SAN 的自签证书。默认 Shadowsocks 为 SS2022 AES-128。
+
+VLESS Encryption 在添加和修改菜单中通过选项选择：关闭、ML-KEM-768（后量子认证）或 X25519。命令行及 JSON 使用 `vless_enc`，可选 `none`（创建时默认）、`mlkem768` 或 `x25519`。密钥由当前核心的 `xray vlessenc` 自动生成，创建和修改节点只接收模式选择，不接收手填的 `decryption` 或 `encryption`。已有节点的参数会保留；Xray 客户端 JSON、Mihomo YAML 和分享链接会检查参数格式与认证类型，并带上对应的客户端 `encryption`。
+
+启用 Encryption 后，添加向导提供独立的流量外观选择，修改节点菜单的 **26 Encryption 流量外观** 可随时切换。命令行参数为 `--vless-enc-mask`，JSON 字段为 `vless_enc_mask`：`native` 使用原始格式（新建或从关闭状态启用时默认），`xorpub` 混淆公钥部分，`random` 使用全随机外观。`native` / `xorpub` 在满足条件时可使用 Vision 的 Splice 加速，`random` 不支持该加速。详见 [Xray Encryption 配置](https://xtls.github.io/config/outbounds/vless.html#outboundconfigurationobject)。
+
+```sh
+xl node set 节点ID --vless-enc mlkem768 --vless-enc-mask xorpub
+xl node set 节点ID --vless-enc-mask random
+xl export 节点ID link
+```
+
+仅修改外观会保留密钥、会话恢复和 padding 参数，同步更新服务端 `decryption` 与客户端 `encryption`；修改后需重新导出并导入客户端配置。未指定外观时，已有节点的外观在切换认证方式或重新生成密钥时保留；关闭 Encryption 后再次启用默认使用 `native`。未启用 Encryption 或非 VLESS 节点不能设置此字段。
+
+修改菜单显示当前 Encryption、流量外观和 flow，回车保持当前设置；再次选择相同设置保留现有密钥。创建和修改菜单会在受支持的 VLESS 组合中提供关闭/Vision flow 选择。切换加密模式或选择“重新生成 Encryption 密钥”后，需要重新导出并更新客户端链接。修改 Reality target 时可选择同步 SNI；XHTTP 节点会同时同步 Host。命令行主动换钥可用 `xl node set 节点ID --vless-enc mlkem768 --vless-enc-rotate true`；`vless_enc_rotate` 仅适用于修改节点。Argo 节点的编辑项按实际源站配置展示，公网 Cloudflare TLS 仍用于客户端导出。
+
+例如，可用 `xl node add --protocol vless --transport tcp --security none --vless-enc mlkem768 --name Encryption --public-address example.com --port 10001` 创建使用 ML-KEM-768 认证的纯 TCP 节点。
 
 `xl batch nodes.json` 读取节点对象数组；按文件中声明的端口创建，整批检查和回滚。`xl node delete ID` 删除单个节点。修改只更新指定字段；协议或结构变更可通过 `xl config apply config.json`。修改基于当前磁盘配置，保留手动添加的字段。
 
@@ -116,7 +132,7 @@ reality-opts:
   support-x25519mlkem768: true
 ```
 
-Xray 客户端 JSON 为完整配置，默认本地 SOCKS `127.0.0.1:10808`。核心当前要求纯 VLESS-TCP 满足其加密限制，候选配置不合规即拒绝应用。第三方配置中的未知扩展可能无法表达为 Mihomo，会说明原因。
+Xray 客户端 JSON 为完整配置，默认本地 SOCKS `127.0.0.1:10808`。VLESS 未启用 Encryption 时，纯 VLESS-TCP 仍由当前核心检查其加密限制；启用后可通过 VLESS Encryption 提供链路加密。第三方配置中的未知扩展可能无法表达为 Mihomo，会说明原因。
 
 ## 证书
 
