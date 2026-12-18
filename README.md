@@ -42,7 +42,7 @@ xl
 
 ```text
 ════════════════════════════════════════════════
-  xray-lite v0.1.4 · Xray-core：26.10.21
+  xray-lite v0.1.5 · Xray-core：26.11.9
   Haikure/xray-lite
   服务：运行中  节点：3  模式：systemd
 ════════════════════════════════════════════════
@@ -63,6 +63,8 @@ xl
 ```
 
 这是 Bash 文本交互界面，通过数字菜单和逐项提示管理，未使用鼠标或方向键选单。添加、修改节点、证书、DNS、NAT、端口转发和 Argo 无需手写 JSON；高级批量配置及文件导入保留 JSON 入口。密码输入隐藏，常用修改只更新当前所选字段。
+
+添加节点时会先自动获取公网 IP，优先 IPv4，失败后尝试 IPv6，作为服务器地址的默认值。按回车采用，也可输入域名或其他 IP 覆盖；获取失败时仍可手动填写。
 
 ## 核心安装策略
 
@@ -93,7 +95,7 @@ sh install.sh --no-menu --offline official-release.json Xray-linux-64.zip --no-s
 
 ```sh
 xl node add --protocol vless --transport tcp --security reality \
-  --name "我的 Reality" --public-address example.com --port 10001 --sni www.microsoft.com
+  --name "我的 Reality" --public-address example.com --port 10001 --sni www.amazon.com
 xl node list
 xl node show 节点ID
 xl node set 节点ID --name "新名称" --port 10002
@@ -102,6 +104,8 @@ xl export 节点ID link
 xl export 节点ID xray > client.json
 xl export all yaml > proxies.yaml
 ```
+
+Reality 默认 SNI 为 `www.amazon.com`；省略 `target` 时使用 SNI 对应地址的 443 端口，省略 XHTTP `host` 时也使用同一 SNI。显式填写的 `target`、SNI 和 Host 会保留。创建和修改节点均拒绝未知字段，完整结构配置使用 `xl config apply`。
 
 涉及密码时建议用权限 600 的 JSON 文件，`xl node add --file spec.json` / `xl node set ID --file patch.json`，避免把密码保留在命令历史。JSON 字段见 [示例](examples/)。支持 `name`、`public_address`、`public_port`、`listen`、`port`、`protocol`、`transport`、`security`、`uuid`、`password`、`sni`、`certificate`、`key_file`、`path`、`host`、`service_name`、`flow`、`vless_enc`、`vless_enc_mask`、`cipher`、`username`、`udp`、`private_key`、`short_id`、`target`、`up`、`down`、`obfs_password`、`hop_ports`。带宽单位 Mbps。省略认证自动生成；TLS 未提供证书时生成含 SNI SAN 的自签证书。默认 Shadowsocks 为 SS2022 AES-128。
 

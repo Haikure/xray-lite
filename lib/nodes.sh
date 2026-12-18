@@ -16,9 +16,11 @@ xl_vlessenc_pair() {
       else error("无法从当前核心生成有效的 VLESS Encryption 密钥对") end' || xl_die '无法从当前核心生成 VLESS Encryption 密钥对。'
 }
 xl_node_build() {
-    local spec=$1 gen=$2 id=${3:-$(xl_id)} protocol net sec uuid password private short sni cert='' key='' cipher vless_enc mask pair
+    local spec=$1 gen=$2 id=${3:-$(xl_id)} protocol net sec uuid password private short sni cert='' key='' cipher vless_enc mask pair unknown
     if jq -e 'has("decryption") or has("encryption")' <<< "$spec" >/dev/null; then xl_die '请用 vless_enc 选择 none、mlkem768 或 x25519；Encryption 密钥由核心自动生成。'; fi
     if jq -e 'has("vless_enc_rotate")' <<< "$spec" >/dev/null; then xl_die 'vless_enc_rotate 仅用于修改已有节点。'; fi
+    unknown=$(jq -r 'keys - ["name","public_address","public_port","port","listen","protocol","transport","security","uuid","password","username","flow","sni","path","host","mode","service_name","short_id","private_key","target","certificate","key_file","cipher","udp","up","down","obfs_password","hop_ports","vless_enc","vless_enc_mask"] | join("、")' <<< "$spec")
+    [[ -z $unknown ]] || xl_die "未知创建字段：$unknown；结构配置请使用 xl config apply。"
     protocol=$(jq -r '.protocol // "vless"' <<< "$spec")
     [[ $protocol != hysteria2 ]] || { spec=$(jq '.protocol="hysteria"' <<< "$spec"); protocol=hysteria; }
     net=$(jq -r --arg p "$protocol" '.transport // (if $p=="hysteria" then "hysteria" else "tcp" end)' <<< "$spec")
@@ -42,7 +44,7 @@ xl_node_build() {
         xl_die 'VLESS Encryption 参数仅适用于 VLESS。'
     fi
     xl_port "$(jq -r '.port // ""' <<< "$spec")" || xl_die '需要有效的监听端口。'
-    sni=$(jq -r '.sni // .public_address // "www.microsoft.com"' <<< "$spec")
+    sni=$(jq -r --arg sec "$sec" --arg default "$XL_DEFAULT_REALITY_SNI" '.sni // (if $sec=="reality" then $default else .public_address // $default end)' <<< "$spec")
     sni=${sni#[}; sni=${sni%]}
     xl_address "$sni" || xl_die 'SNI 格式无效。'
     uuid=$(jq -r '.uuid // ""' <<< "$spec"); [[ -n $uuid ]] || uuid=$("$gen/core" uuid)

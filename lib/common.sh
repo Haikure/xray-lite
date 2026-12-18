@@ -7,7 +7,8 @@ export PATH="/usr/local/bin:$PATH"
 : "${XL_LINK:=/usr/local/bin/xl}"
 : "${XL_SERVICE_MODE:=auto}"
 : "${XL_REPO:=Haikure/xray-lite}"
-export XL_HOME XL_STATE XL_RUN XL_LINK XL_SERVICE_MODE XL_REPO
+XL_DEFAULT_REALITY_SNI=www.amazon.com
+export XL_HOME XL_STATE XL_RUN XL_LINK XL_SERVICE_MODE XL_REPO XL_DEFAULT_REALITY_SNI
 
 xl_die() { printf '错误：%s\n' "$*" >&2; exit 1; }
 xl_note() { printf '%s\n' "$*" >&2; }

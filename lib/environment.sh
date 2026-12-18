@@ -23,6 +23,33 @@ xl_runtime_env() {
     local limit; limit=$(xl_memory_limit)
     export GOMEMLIMIT="$(( limit * 60 / 100 ))B" GOGC=50
 }
+xl_ip_literal() {
+    jq -en --arg ip "$1" --arg family "$2" '
+      def hextets: all(.[]; test("^[0-9a-fA-F]{1,4}$"));
+      $ip | if $family=="4" then
+        test("^([0-9]{1,3}\\.){3}[0-9]{1,3}$") and (split(".")|all(.[];tonumber<=255))
+      elif $family=="6" then
+        split("::") as $parts |
+        if ($parts|length)==1 then split(":")|length==8 and hextets
+        elif ($parts|length)==2 then [$parts[]|select(length>0)|split(":")[]]|length<8 and hextets
+        else false end
+      else false end' >/dev/null
+}
+xl_public_ip() {
+    local family url address
+    command -v curl >/dev/null || return 1
+    for family in 4 6; do
+        for url in https://api64.ipify.org https://icanhazip.com; do
+            address=$(curl "-$family" --fail --silent --location --noproxy '*' --proto '=https' --proto-redir '=https' \
+                --connect-timeout 1 --max-time 2 "$url" 2>/dev/null) || continue
+            address=${address%$'\r'}
+            xl_ip_literal "$address" "$family" || continue
+            printf '%s\n' "$address"
+            return 0
+        done
+    done
+    return 1
+}
 xl_environment() {
     local cap=0 container=no
     [[ -f /.dockerenv || -f /run/.containerenv ]] && container=yes

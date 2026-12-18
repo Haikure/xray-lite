@@ -97,7 +97,7 @@ xl_prompt() {
     [[ -n ${!_prompt_target} ]] || printf -v "$_prompt_target" '%s' "$_prompt_default"
 }
 xl_node_interactive() {
-    local choice protocol transport security name address port sni spec value public_port cert key vless_enc mask flow flow_default
+    local choice protocol transport security name address address_default port sni spec value public_port cert key vless_enc mask flow flow_default
     cat <<'EOF'
    1 VLESS TCP Reality Vision      2 VLESS TCP TLS Vision
    3 VLESS WS TLS                  4 VLESS gRPC TLS
@@ -121,9 +121,14 @@ EOF
         15) protocol=shadowsocks; transport=tcp; security=none;; 16) protocol=socks; transport=tcp; security=none;;
         17) protocol=vless; transport=tcp; security=none;; *) xl_note '选择无效'; return 1;; esac
     xl_prompt 名称 name "$protocol-$transport" || return 0
-    xl_prompt 公网IP或域名 address || return 0
+    xl_note '正在获取服务器公网 IP…'
+    if ! address_default=$(xl_public_ip); then
+        address_default=''
+        xl_note '未能自动获取公网 IP，请手动填写。'
+    fi
+    xl_prompt 公网IP或域名 address "$address_default" || return 0
     xl_prompt 监听端口 port 10001 || return 0
-    if [[ $security == reality ]]; then xl_prompt SNI sni www.microsoft.com || return 0
+    if [[ $security == reality ]]; then xl_prompt SNI sni "$XL_DEFAULT_REALITY_SNI" || return 0
     elif [[ $security == tls ]]; then xl_prompt SNI sni "${address:-example.com}" || return 0
     else sni=''; fi
     spec=$(jq -cn --arg protocol "$protocol" --arg transport "$transport" --arg security "$security" --arg name "$name" --arg public_address "$address" --arg port "$port" --arg sni "$sni" '{protocol:$protocol,transport:$transport,security:$security,name:$name,public_address:$public_address,port:$port,sni:$sni}')

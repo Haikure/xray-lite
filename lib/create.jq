@@ -12,7 +12,7 @@ $spec as $o |
    else error("不支持的协议") end)} |
 if $protocol=="shadowsocks" or $protocol=="socks" then . else
  .streamSettings={network:$net,security:$sec} |
- if $sec=="reality" then .streamSettings.realitySettings={show:false,target:($o.target // (($o.sni // "www.microsoft.com")+":443")),serverNames:[($o.sni // "www.microsoft.com")],privateKey:$private,shortIds:[($o.short_id // $short)]}
+ if $sec=="reality" then .streamSettings.realitySettings={show:false,target:($o.target // (($sni|if contains(":") then "["+.+"]" else . end)+":443")),serverNames:[$sni],privateKey:$private,shortIds:[($o.short_id // $short)]}
  elif $sec=="tls" then .streamSettings.tlsSettings={serverName:$sni,alpn:(if $net=="hysteria" then ["h3"] elif $net=="ws" then ["http/1.1"] else ["h2","http/1.1"] end),certificates:[{certificateFile:$cert,keyFile:$key}]}
  elif $sec!="none" then error("不支持的安全层") else . end |
  if $net=="ws" then .streamSettings.wsSettings={path:($o.path // "/xl"),host:($o.host // $sni)}
