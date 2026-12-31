@@ -15,17 +15,22 @@ xl_vlessenc_pair() {
       if ($pair+{protocol:"vless"}|vless_pair_valid) then $pair|vless_pair_with_mask($mask)
       else error("无法从当前核心生成有效的 VLESS Encryption 密钥对") end' || xl_die '无法从当前核心生成 VLESS Encryption 密钥对。'
 }
+xl_validate_node_name() {
+    jq -e '.name==null or (.name|type)=="string"' >/dev/null || xl_die '节点名称必须是字符串。'
+}
 xl_node_build() {
     local spec=$1 gen=$2 id=${3:-$(xl_id)} protocol net sec uuid password private short sni cert='' key='' cipher vless_enc mask pair unknown
+    xl_validate_node_name <<< "$spec"
     if jq -e 'has("decryption") or has("encryption")' <<< "$spec" >/dev/null; then xl_die '请用 vless_enc 选择 none、mlkem768 或 x25519；Encryption 密钥由核心自动生成。'; fi
     if jq -e 'has("vless_enc_rotate")' <<< "$spec" >/dev/null; then xl_die 'vless_enc_rotate 仅用于修改已有节点。'; fi
-    unknown=$(jq -r 'keys - ["name","public_address","public_port","port","listen","protocol","transport","security","uuid","password","username","flow","sni","path","host","mode","service_name","short_id","private_key","target","certificate","key_file","cipher","udp","up","down","obfs_password","hop_ports","vless_enc","vless_enc_mask"] | join("、")' <<< "$spec")
+    unknown=$(jq -r 'keys - ["name","public_address","public_port","port","listen","protocol","transport","security","uuid","password","username","flow","sni","path","host","mode","xmux","service_name","short_id","private_key","target","certificate","key_file","cipher","udp","up","down","obfs_password","hop_ports","vless_enc","vless_enc_mask"] | join("、")' <<< "$spec")
     [[ -z $unknown ]] || xl_die "未知创建字段：$unknown；结构配置请使用 xl config apply。"
     protocol=$(jq -r '.protocol // "vless"' <<< "$spec")
     [[ $protocol != hysteria2 ]] || { spec=$(jq '.protocol="hysteria"' <<< "$spec"); protocol=hysteria; }
     net=$(jq -r --arg p "$protocol" '.transport // (if $p=="hysteria" then "hysteria" else "tcp" end)' <<< "$spec")
     sec=$(jq -r --arg p "$protocol" '.security // (if $p=="shadowsocks" or $p=="socks" then "none" elif $p=="trojan" or $p=="hysteria" then "tls" else "reality" end)' <<< "$spec")
     spec=$(jq --arg protocol "$protocol" --arg transport "$net" --arg security "$sec" '.protocol=$protocol|.transport=$transport|.security=$security' <<< "$spec")
+    if [[ $net != xhttp ]] && jq -e 'has("mode") or has("xmux")' <<< "$spec" >/dev/null; then xl_die 'mode 和 xmux 仅适用于 XHTTP。'; fi
     case "$protocol/$net/$sec" in
         vless/tcp/reality|vless/tcp/tls|vless/tcp/none|vless/ws/tls|vless/ws/none|vless/grpc/tls|vless/grpc/reality|vless/xhttp/tls|vless/xhttp/reality|trojan/tcp/tls|trojan/ws/tls|trojan/ws/none|trojan/grpc/tls|trojan/grpc/reality|trojan/xhttp/tls|trojan/xhttp/reality|hysteria/hysteria/tls|shadowsocks/tcp/none|socks/tcp/none) ;;
         *) xl_die "不支持的协议组合：$protocol/$net/$sec";;
@@ -61,10 +66,13 @@ xl_node_build() {
         if [[ -z $cert && -z $key ]]; then mkdir -p "$gen/certs"; cert="$gen/certs/$id.pem"; key="$gen/certs/$id.key"; xl_cert_generate "$sni" "$cert" "$key"; fi
         [[ -n $cert && -n $key ]] || xl_die '证书和私钥必须同时提供。'
     fi
-    jq -n --argjson spec "$spec" --arg id "$id" --arg uuid "$uuid" --arg password "$password" --arg private "$private" --arg short "$short" --arg sni "$sni" --arg cert "$cert" --arg key "$key" -f "$XL_APP/lib/create.jq" > "$gen/node.tmp"
+    jq -n -L "$XL_APP/lib" --argjson spec "$spec" --arg id "$id" --arg uuid "$uuid" --arg password "$password" --arg private "$private" --arg short "$short" --arg sni "$sni" --arg cert "$cert" --arg key "$key" -f "$XL_APP/lib/create.jq" > "$gen/node.tmp"
     if [[ $protocol == hysteria ]]; then xl_hy_options "$spec" "$gen/node.tmp"; fi
     xl_jq "$gen/config.json" --slurpfile node "$gen/node.tmp" '.inbounds += $node'
-    xl_jq "$gen/meta.json" --arg id "$id" --argjson o "$spec" '.nodes[$id]={name:($o.name // $id)} + ($o|{public_address,public_port,encryption}|with_entries(select(.value!=null))) | if .nodes[$id].public_port then .nodes[$id].public_port|=tonumber else . end'
+    xl_jq "$gen/meta.json" --arg id "$id" --argjson o "$spec" '
+      .nodes[$id]={name:($o.name // (if $o.protocol=="hysteria" then "Hysteria2" else $id end))}
+        + ($o|{public_address,public_port,encryption}|with_entries(select(.value!=null))) |
+      if .nodes[$id].public_port then .nodes[$id].public_port|=tonumber else . end'
     rm -f "$gen/node.tmp"
     xl_note "节点 ID：$id"
 }
@@ -85,8 +93,9 @@ xl_node_update_edit() {
     # Change only requested fields in the live inbound; retain manual fields.
     local id=$1 patch=$2 gen=$3 protocol selection pair node invalid current rotate current_pair current_mask mask
     xl_node_exists "$gen" "$id"
+    xl_validate_node_name <<< "$patch"
     if jq -e 'has("decryption") or has("encryption")' <<< "$patch" >/dev/null; then xl_die '请用 vless_enc 选择 none、mlkem768 或 x25519；Encryption 密钥由核心自动生成。'; fi
-    jq -e 'keys - ["name","public_address","public_port","port","listen","uuid","password","username","flow","sni","path","host","service_name","short_id","private_key","target","certificate","key_file","cipher","udp","up","down","obfs_password","hop_ports","vless_enc","vless_enc_rotate","vless_enc_mask"] | length==0' <<< "$patch" >/dev/null || xl_die '未知修改字段；结构修改请使用 xl config apply。'
+    jq -e 'keys - ["name","public_address","public_port","port","listen","uuid","password","username","flow","sni","path","host","mode","xmux","service_name","short_id","private_key","target","certificate","key_file","cipher","udp","up","down","obfs_password","hop_ports","vless_enc","vless_enc_rotate","vless_enc_mask"] | length==0' <<< "$patch" >/dev/null || xl_die '未知修改字段；结构修改请使用 xl config apply。'
     node=$(jq -c --arg tag "xl-$id" '.inbounds[]|select(.tag==$tag)' "$gen/config.json")
     protocol=$(jq -r .protocol <<< "$node")
     if jq -e 'has("vless_enc") or has("vless_enc_rotate") or has("vless_enc_mask")' <<< "$patch" >/dev/null; then
@@ -130,6 +139,7 @@ xl_node_update_edit() {
         ($k=="sni" and $sec!="tls" and $sec!="reality") or
         (($k=="path" or $k=="host") and (["ws","websocket","xhttp","splithttp"]|index($net)==null)) or
         ($k=="service_name" and $net!="grpc") or
+        (($k=="mode" or $k=="xmux") and $net!="xhttp") or
         (($k=="certificate" or $k=="key_file") and $sec!="tls") or
         ($k=="cipher" and $n.protocol!="shadowsocks") or
         ($k=="udp" and $n.protocol!="socks") or
@@ -144,27 +154,30 @@ xl_node_update_edit() {
     if jq -e 'has("target")' <<< "$patch" >/dev/null; then
         jq -e '(.target|type)=="string" and (.target|length)>0' <<< "$patch" >/dev/null || xl_die 'Reality target 不能为空，应填写 host:port。'
     fi
-    xl_jq "$gen/config.json" --arg tag "xl-$id" --argjson p "$patch" '
+    xl_jq "$gen/config.json" -L "$XL_APP/lib" --arg tag "xl-$id" --argjson p "$patch" '
+      include "xhttp"; include "model";
       (.inbounds[]|select(.tag==$tag)) |= (
         if $p.port then .port=($p.port|tonumber) else . end |
         if $p.listen then .listen=$p.listen else . end |
-        (if .settings.clients!=null then "clients" else "users" end) as $u |
+        (if .protocol=="socks" then .settings|socks_account_key
+         elif .settings.clients!=null then "clients" else "users" end) as $u |
         (if .streamSettings.xhttpSettings!=null then "xhttpSettings" elif .streamSettings.splithttpSettings!=null then "splithttpSettings" else "xhttpSettings" end) as $xkey |
         if $p.uuid then .settings[$u][0].id=$p.uuid else . end |
         if $p.flow!=null then .settings[$u][0].flow=$p.flow else . end |
         if $p.decryption!=null then .settings.decryption=$p.decryption else . end |
         if $p.password then
           if .protocol=="shadowsocks" then .settings.password=$p.password
-          elif .protocol=="socks" then .settings.accounts[0].pass=$p.password
+          elif .protocol=="socks" then .settings[$u][0].pass=$p.password
           elif .protocol=="hysteria" then .settings[$u][0].auth=$p.password
           else .settings[$u][0].password=$p.password end else . end |
-        if $p.username then .settings.accounts[0].user=$p.username else . end |
+        if $p.username then .settings[$u][0].user=$p.username else . end |
         if $p.cipher then .settings.method=$p.cipher else . end |
         if $p.udp!=null then .settings.udp=($p.udp==true or $p.udp=="true") else . end |
         if $p.sni then if .streamSettings.security=="reality" then .streamSettings.realitySettings.serverNames[0]=$p.sni else .streamSettings.tlsSettings.serverName=$p.sni end else . end |
         if $p.path then if ((.streamSettings.method // .streamSettings.network) as $net | ["ws","websocket"]|index($net)!=null) then .streamSettings.wsSettings.path=$p.path else .streamSettings[$xkey].path=$p.path end else . end |
         if $p.host then if ((.streamSettings.method // .streamSettings.network) as $net | ["ws","websocket"]|index($net)!=null) then .streamSettings.wsSettings.host=$p.host else .streamSettings[$xkey].host=$p.host end else . end |
         if $p.service_name then .streamSettings.grpcSettings.serviceName=$p.service_name else . end |
+        if ($p|has("mode") or has("xmux")) then .streamSettings[$xkey] |= with_xhttp_options($p) else . end |
         if $p.short_id!=null then .streamSettings.realitySettings.shortIds[0]=$p.short_id else . end |
         if $p.private_key then .streamSettings.realitySettings.privateKey=$p.private_key else . end |
         if $p.target then .streamSettings.realitySettings|=(del(.dest)|.target=$p.target) else . end |
@@ -206,5 +219,9 @@ xl_validate_endpoints() {
         if awk -v p="$hex" -v proto="$proto" 'FNR>1 {split($2,a,":"); if(a[2]==p && (proto=="udp" || $4=="0A")) found=1} END {exit !found}' "/proc/net/$proto" "/proc/net/${proto}6" 2>/dev/null; then xl_die "$proto 端口 $port 已被占用。"; fi
     done < <(jq -c '.[]' <<< "$bindings")
 }
-xl_config_edit() { local file=$1 gen=$2; xl_validate_json "$file"; cp "$file" "$gen/config.json"; }
+xl_config_edit() {
+    local file=$1 gen=$2
+    xl_validate_json "$file"; cp "$file" "$gen/config.json"
+    xl_core_migrate_config "$gen" "$(xl_installed_core_version "$gen/core")"
+}
 xl_dns_edit() { local file=$1 gen=$2; xl_validate_json "$file"; xl_jq "$gen/config.json" --slurpfile dns "$file" '.dns=$dns[0]'; }

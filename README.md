@@ -42,7 +42,7 @@ xl
 
 ```text
 ════════════════════════════════════════════════
-  xray-lite v0.1.5 · Xray-core：26.11.9
+  xray-lite v0.1.6 · Xray-core：26.12.31
   Haikure/xray-lite
   服务：运行中  节点：3  模式：systemd
 ════════════════════════════════════════════════
@@ -107,7 +107,9 @@ xl export all yaml > proxies.yaml
 
 Reality 默认 SNI 为 `www.amazon.com`；省略 `target` 时使用 SNI 对应地址的 443 端口，省略 XHTTP `host` 时也使用同一 SNI。显式填写的 `target`、SNI 和 Host 会保留。创建和修改节点均拒绝未知字段，完整结构配置使用 `xl config apply`。
 
-涉及密码时建议用权限 600 的 JSON 文件，`xl node add --file spec.json` / `xl node set ID --file patch.json`，避免把密码保留在命令历史。JSON 字段见 [示例](examples/)。支持 `name`、`public_address`、`public_port`、`listen`、`port`、`protocol`、`transport`、`security`、`uuid`、`password`、`sni`、`certificate`、`key_file`、`path`、`host`、`service_name`、`flow`、`vless_enc`、`vless_enc_mask`、`cipher`、`username`、`udp`、`private_key`、`short_id`、`target`、`up`、`down`、`obfs_password`、`hop_ports`。带宽单位 Mbps。省略认证自动生成；TLS 未提供证书时生成含 SNI SAN 的自签证书。默认 Shadowsocks 为 SS2022 AES-128。
+HY2 添加向导的默认名称为 `Hysteria2`，也可填写自定义名称。批量导出 Mihomo YAML 时，同名节点按 ID 排序，第二个及之后的节点在导出名称后附加 ID。
+
+涉及密码时建议用权限 600 的 JSON 文件，`xl node add --file spec.json` / `xl node set ID --file patch.json`，避免把密码保留在命令历史。JSON 字段见 [示例](examples/)。支持 `name`、`public_address`、`public_port`、`listen`、`port`、`protocol`、`transport`、`security`、`uuid`、`password`、`sni`、`certificate`、`key_file`、`path`、`host`、`mode`、`xmux`、`service_name`、`flow`、`vless_enc`、`vless_enc_mask`、`cipher`、`username`、`udp`、`private_key`、`short_id`、`target`、`up`、`down`、`obfs_password`、`hop_ports`。带宽单位 Mbps。省略认证自动生成；TLS 未提供证书时生成含 SNI SAN 的自签证书。默认 Shadowsocks 为 SS2022 AES-128。
 
 VLESS Encryption 在添加和修改菜单中通过选项选择：关闭、ML-KEM-768（后量子认证）或 X25519。命令行及 JSON 使用 `vless_enc`，可选 `none`（创建时默认）、`mlkem768` 或 `x25519`。密钥由当前核心的 `xray vlessenc` 自动生成，创建和修改节点只接收模式选择，不接收手填的 `decryption` 或 `encryption`。已有节点的参数会保留；Xray 客户端 JSON、Mihomo YAML 和分享链接会检查参数格式与认证类型，并带上对应的客户端 `encryption`。
 
@@ -137,6 +139,23 @@ reality-opts:
 ```
 
 Xray 客户端 JSON 为完整配置，默认本地 SOCKS `127.0.0.1:10808`。VLESS 未启用 Encryption 时，纯 VLESS-TCP 仍由当前核心检查其加密限制；启用后可通过 VLESS Encryption 提供链路加密。第三方配置中的未知扩展可能无法表达为 Mihomo，会说明原因。
+
+### XHTTP 传输模式与复用
+
+添加向导和修改菜单（27、28）支持设置 XHTTP 模式和 XMUX。模式可选 `auto`、`packet-up`、`stream-up`、`stream-one`。保持入站为默认的 `auto`，即可为不同客户端单独选择模式。菜单 **3 查看节点** 中可以指定本次导出的格式、模式和复用参数。
+
+```sh
+# 仅本次导出使用 stream-up 和指定复用参数
+xl export 节点ID link --mode stream-up --xmux '{"maxConcurrency":"8-16","hMaxReusableSecs":600}'
+# 为节点保存默认值，之后导出的配置都会使用它们
+xl node set 节点ID --mode packet-up --xmux '{"maxConnections":2,"hKeepAlivePeriod":30}'
+# 恢复自动模式与核心默认的复用参数
+xl node set 节点ID --mode auto --xmux '{}'
+```
+
+`xl node add`、`xl node set` 也接受 JSON 文件中的 `mode` 和 `xmux` 对象。指定 `xmux` 会替换整组复用参数。并发流数 `maxConcurrency` 和连接数 `maxConnections` 择一启用。`cMaxReuseTimes`、`hMaxRequestTimes`、`hMaxReusableSecs` 分别控制连接复用次数、请求次数和可复用秒数。这五项均可填写整数或 `"8-16"` 这样的范围。`hKeepAlivePeriod` 使用整数秒。
+
+Xray JSON 使用 `xhttpSettings`，分享链接使用 `mode` 和 URL 编码的 `extra`。入站限定模式时，单次导出的 `--mode auto` 会写入该入站的具体模式。手工配置的 `downloadSettings` 含私钥字段时，导出会提示字段位置。VLESS-XHTTP 的 Mihomo YAML 使用 `xhttp-opts.mode` 和 `xhttp-opts.reuse-settings`。Trojan-XHTTP 可导出 Xray JSON 或分享链接。
 
 ## 证书
 
@@ -207,6 +226,10 @@ xl argo delete WS节点ID
 VLESS-WS/Trojan-WS 可以使用临时或固定隧道。按官方 cloudflared Release 摘要下载，凭据限制权限；自签源站使用 CA pool，不关闭源站验证。固定隧道需自行在 Cloudflare 配置域名 DNS 和隧道凭据；脚本不操作 Cloudflare 账户。临时域名从当前 cloudflared 日志读取，启动后重新查看即可导出。外层 Cloudflare TLS 使用系统信任，不错误固定内部源站证书。
 
 ## 更新、回滚、卸载
+
+从旧版升级时，先更新管理脚本，再更新核心。Xray 客户端导出和中转导入按本机核心版本选择出口格式。v25.10.15 以前的核心使用嵌套格式。安装 v26.12.22 或更新的核心时，脚本会在候选配置中迁移 VLESS、Trojan、Shadowsocks、SOCKS 的单服务器旧格式出口。多服务器、多用户、冲突字段或已启用的顶层 `mux` 会中止迁移，保留当前版本。遇到旧 Mux 提示时，先按提示的出口 tag 调整复用配置。客户端升级到仅支持扁平格式的核心后，也需要重新导出旧格式的 JSON。
+
+降级到 v25.10.15 以前的核心时，如果同一出口同时定义了扁平地址与旧格式服务器列表，需先确认目标服务器并保留一种写法。如果 Shadowsocks 出口启用了 UoT（UDP over TCP），切换到 v26.6.22 或更新版本前需先调整该出口。使用原生 `settings.multiplex` 的 VLESS 或 VMess 出口需要 v26.12.22 或更新版本。遇到这些不兼容的配置，核心切换和配置导入会报出具体的出口 tag。
 
 ```sh
 xl core check                         # 只检查当前及最新版本

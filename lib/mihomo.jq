@@ -1,3 +1,4 @@
+include "xhttp";
 def tls:
   if .security=="reality" then
     {tls:true,"client-fingerprint":.client_fingerprint,
@@ -10,16 +11,20 @@ def tls:
   else {} end;
 def xhttp:
   .xhttp as $x |
-  if ($x.extra // {}|keys - ["noGRPCHeader","xPaddingBytes","scMaxEachPostBytes","scMinPostsIntervalMs"]|length)>0
-     or ($x|keys - ["path","host","mode","extra","headers","noGRPCHeader","xPaddingBytes","scMaxEachPostBytes","scMinPostsIntervalMs"]|length)>0 then error("此 XHTTP 扩展无法无损转换为 Mihomo，使用 Xray JSON") else
+  ($x | xhttp_extra) as $extra |
+  if ($extra|keys - ["headers","noGRPCHeader","xPaddingBytes","scMaxEachPostBytes","scMinPostsIntervalMs","xmux"])!=[]
+  then error("此 XHTTP 扩展无法无损转换为 Mihomo，使用 Xray JSON") else
   {path:($x.path // "/"),host:($x.host // ""),mode:($x.mode // "auto")} +
-  (if $x.headers!=null then {headers:$x.headers} else {} end) +
-  (if $x.noGRPCHeader!=null then {"no-grpc-header":$x.noGRPCHeader} else {} end) +
-  (if $x.xPaddingBytes!=null then {"x-padding-bytes":$x.xPaddingBytes} else {} end) +
-  (if $x.extra.noGRPCHeader!=null then {"no-grpc-header":$x.extra.noGRPCHeader} else {} end) +
-  (if $x.extra.xPaddingBytes!=null then {"x-padding-bytes":$x.extra.xPaddingBytes} else {} end) +
-  (if $x.extra.scMaxEachPostBytes!=null then {"sc-max-each-post-bytes":$x.extra.scMaxEachPostBytes} else {} end) +
-  (if $x.extra.scMinPostsIntervalMs!=null then {"sc-min-posts-interval-ms":$x.extra.scMinPostsIntervalMs} else {} end) end;
+  ({headers:$extra.headers,"no-grpc-header":$extra.noGRPCHeader,
+    "x-padding-bytes":$extra.xPaddingBytes,"sc-max-each-post-bytes":$extra.scMaxEachPostBytes,
+    "sc-min-posts-interval-ms":$extra.scMinPostsIntervalMs} | with_entries(select(.value!=null))) +
+  (if $extra.xmux!=null then
+     ($extra.xmux | check_xmux) as $m |
+     {"reuse-settings":({"max-connections":$m.maxConnections,"max-concurrency":$m.maxConcurrency,
+        "c-max-reuse-times":$m.cMaxReuseTimes,"h-max-request-times":$m.hMaxRequestTimes,
+        "h-max-reusable-secs":$m.hMaxReusableSecs,"h-keep-alive-period":$m.hKeepAlivePeriod}
+       | with_entries(select(.value!=null) | if .key!="h-keep-alive-period" then .value|=tostring else . end))}
+   else {} end) end;
 . as $n |
 if .protocol!="hysteria" and ((.finalmask.tcp // [])|length)>0 then error("Mihomo 无法表达该 TCP finalmask，使用 Xray JSON") else . end |
 if any(.finalmask.udp[]?;.type!="salamander" and .type!="udphop") then error("Mihomo 无法表达该 UDP finalmask，使用 Xray JSON") else . end |

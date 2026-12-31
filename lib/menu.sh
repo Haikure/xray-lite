@@ -10,6 +10,7 @@ xl node set ID --file patch.json         修改指定字段，保留当前配置
 xl node set ID --vless-enc-mask native|xorpub|random   修改已启用 Encryption 的流量外观
 xl batch nodes.json                     批量创建，任一失败则整批回滚
 xl export ID|all yaml|link|xray|json      即时导出（all 仅支持 yaml）
+xl export ID xray --mode stream-up --xmux '{"maxConcurrency":"8-16"}'
 xl cert ID /absolute/fullchain /absolute/key   检查并更换证书
 xl nat show | set nat.json              NAT 公网与容器端点声明
 xl start | stop | restart | status | logs
@@ -42,6 +43,7 @@ xl_core_offline_edit() {
     xl_verify_asset "$asset" "$archive"
     path="$gen/core.tmp"
     xl_core_unpack "$archive" "$path" "$tag"
+    xl_core_migrate_config "$gen" "$tag" || return 1
     local destination="$XL_STATE/cores/$tag-$(xl_arch)-$(xl_hash "$path")"
     mv "$path" "$destination"; ln -sfn "$destination" "$gen/core"; cp "$release_file" "$gen/core-release.json"
 }
@@ -120,7 +122,9 @@ EOF
         13) protocol=trojan; transport=xhttp; security=reality;; 14) protocol=hysteria; transport=hysteria; security=tls;;
         15) protocol=shadowsocks; transport=tcp; security=none;; 16) protocol=socks; transport=tcp; security=none;;
         17) protocol=vless; transport=tcp; security=none;; *) xl_note '选择无效'; return 1;; esac
-    xl_prompt 名称 name "$protocol-$transport" || return 0
+    local default_name="$protocol-$transport"
+    [[ $protocol != hysteria ]] || default_name=Hysteria2
+    xl_prompt 名称 name "$default_name" || return 0
     xl_note '正在获取服务器公网 IP…'
     if ! address_default=$(xl_public_ip); then
         address_default=''
@@ -158,6 +162,16 @@ EOF
         ws|xhttp) xl_prompt 传输路径 value /xl || return 0; spec=$(jq --arg value "$value" '.path=$value' <<< "$spec");;
         grpc) xl_prompt gRPC服务名 value xl || return 0; spec=$(jq --arg value "$value" '.service_name=$value' <<< "$spec");;
     esac
+    if [[ $transport == xhttp ]]; then
+        xl_prompt 'XHTTP 模式 auto / packet-up / stream-up / stream-one' value auto || return 0
+        spec=$(jq --arg mode "$value" '.mode=$mode' <<< "$spec")
+        xl_prompt '自定义 XMUX 复用参数？y/N' value n || return 0
+        if [[ $value == [yY] ]]; then
+            local mux
+            xl_prompt_xmux mux '{}' || return 0
+            spec=$(jq --argjson mux "$mux" '.xmux=$mux' <<< "$spec")
+        fi
+    fi
     if [[ $security == tls ]]; then
         xl_prompt '证书链绝对路径（留空自动生成自签）' cert || return 0
         if [[ -n $cert ]]; then xl_prompt 私钥绝对路径 key || return 0; spec=$(jq --arg cert "$cert" --arg key "$key" '.certificate=$cert|.key_file=$key' <<< "$spec"); fi
@@ -185,7 +199,10 @@ xl_menu() {
         case $choice in
             0) return;; 1) (xl_node_interactive) || true;;
             2) (xl_argo_interactive) || true;;
-            3|4|5) xl_pick_node id || continue; case $choice in 3) bash "$XL_APP/xl" node show "$id" || true;; 4) bash "$XL_APP/xl" node delete "$id" || true;; 5) (xl_node_edit_interactive "$id") || true;; esac;;
+            3|4|5) xl_pick_node id || continue; case $choice in
+                3) bash "$XL_APP/xl" node show "$id" && xl_xhttp_export_interactive "$id" || true;;
+                4) bash "$XL_APP/xl" node delete "$id" || true;;
+                5) (xl_node_edit_interactive "$id") || true;; esac;;
             6) bash "$XL_APP/xl" restart || true;; 7) bash "$XL_APP/xl" stop || true;; 8) bash "$XL_APP/xl" status || true;; 9) bash "$XL_APP/xl" logs || true;;
             10) xl_prompt '间隔分钟，0关闭' id 0; bash "$XL_APP/xl" schedule "$id" || true;;
             11) bash "$XL_APP/xl" diagnose || true;; 12) bash "$XL_APP/xl" check || true;;
@@ -234,7 +251,7 @@ xl_main() {
                 set) local id=${1:?节点 ID}; shift; spec=$(xl_opts "$@"); xl_lock xl_transaction xl_node_update_edit "$id" "$spec";;
                 delete) xl_lock xl_transaction xl_node_delete_edit "${1:?节点 ID}";; *) xl_die '节点操作无效。';; esac;;
         batch) xl_lock xl_transaction xl_batch_edit "${1:?JSON 文件}";;
-        export) xl_read xl_export "${1:?节点 ID 或 all}" "${2:-yaml}";;
+        export) : "${1:?节点 ID 或 all}"; xl_read xl_export "$@";;
         cert) [[ $# == 3 ]] || xl_die '用法：xl cert ID cert key'; xl_lock xl_transaction xl_cert_replace_edit "$@";;
         nat) case ${1:-show} in show) xl_read xl_show_json meta '.nat';; set) xl_lock xl_transaction xl_nat_edit "${2:?NAT 文件}";; *) xl_die 'NAT 操作无效';; esac;;
         config) case ${1:-show} in show) xl_read xl_show_json config '.';; apply) xl_lock xl_transaction xl_config_edit "${2:?配置文件}";; *) xl_die '配置操作无效';; esac;;

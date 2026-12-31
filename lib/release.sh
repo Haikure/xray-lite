@@ -57,6 +57,16 @@ xl_core_unpack() {
     version=${version%%$'\n'*}
     [[ $version == "Xray ${tag#v} "* ]] || xl_die "二进制版本与官方发布不符：期望 $tag，实际 ${version:-无版本输出}。"
 }
+xl_core_migrate_config() {
+    local gen=$1 tag=$2 candidate="$1/config.json.tmp"
+    jq -L "$XL_APP/lib" --arg tag "$tag" '
+      include "outbound"; ($tag|core_version) as $version |
+      canonical_keys(["outbounds"]) | select(.outbounds!=null) | . as $original |
+      .outbounds |= map(outbound_for($version)) | select(.!=$original)' "$gen/config.json" > "$candidate" || {
+        rm -f -- "$candidate"; return 1
+    }
+    if [[ -s $candidate ]]; then mv -f -- "$candidate" "$gen/config.json"; else rm -f -- "$candidate"; fi
+}
 xl_core_edit() (
     local gen=$1 stage release_status
     stage=$(mktemp -d "$XL_STATE/core-check.XXXXXXXX")
@@ -83,6 +93,7 @@ xl_core_install_release() (
     xl_verify_asset "$asset" "$stage/core.zip"
     xl_core_unpack "$stage/core.zip" "$stage/xray" "$tag"
     xl_note '[3/4] 使用新核心检查当前配置…'
+    xl_core_migrate_config "$gen" "$tag" || return 1
     timeout 30 "$stage/xray" run -test -config "$gen/config.json" >&2 || xl_die '新核心不接受当前配置，保留旧核心。'
     path="$XL_STATE/cores/$tag-$arch-$(xl_hash "$stage/xray")"
     [[ -e $path ]] || mv "$stage/xray" "$path"
@@ -165,6 +176,11 @@ xl_script_validate() {
     done
     for script in model client create mihomo import; do
         [[ -f $app/lib/$script.jq ]] || xl_die "脚本归档缺少 lib/$script.jq。"
+    done
+    for script in outbound xhttp vlessenc; do
+        if [[ ! -f $app/lib/$script.jq ]] && grep -Fq "include \"$script\"" "$app"/lib/*.sh "$app"/lib/*.jq; then
+            xl_die "脚本归档缺少 lib/$script.jq。"
+        fi
     done
     sh -n "$app/install.sh" || xl_die '安装入口语法检查失败。'
     for script in "$app/xl" "$app/install-local.sh" "$app/"lib/*.sh; do

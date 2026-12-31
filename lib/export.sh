@@ -2,7 +2,10 @@
 xl_snapshot() {
     local id=$1 gen=${2:-$XL_GEN} model public argo cert='{"status":"none","skip_verify":false,"fingerprint":"","pin_base64":""}'
     xl_node_exists "$gen" "$id"
-    model=$(jq -c -L "$XL_APP/lib" --slurpfile m "$gen/meta.json" --arg id "$id" 'include "model"; include "vlessenc"; snapshot($m[0];$id)|.vless_enc=vless_enc_mode|.vless_enc_mask=vless_enc_mask' "$gen/config.json")
+    model=$(jq -c -L "$XL_APP/lib" --slurpfile m "$gen/meta.json" --arg id "$id" '
+      include "model"; include "vlessenc"; include "xhttp";
+      snapshot($m[0];$id) | .stream |= check_download_keys |
+      .vless_enc=vless_enc_mode | .vless_enc_mask=vless_enc_mask' "$gen/config.json") || return 1
     public=''
     if [[ $(jq -r .security <<< "$model") == reality ]]; then public=$(xl_reality_public "$(jq -r .private_key <<< "$model")"); [[ -n $public ]] || xl_die 'Reality 私钥无效。'; fi
     if [[ $(jq -r .security <<< "$model") == tls ]]; then cert=$(xl_cert_inspect "$(jq -r .certificate <<< "$model")" "$(jq -r .sni <<< "$model")"); fi
@@ -26,7 +29,7 @@ xl_vless_pair_valid() { jq -e -L "$XL_APP/lib" 'include "vlessenc"; vless_pair_v
 xl_client_outbound() {
     local model; model=$(cat)
     xl_vless_pair_valid <<< "$model" >/dev/null || xl_die '此 VLESS 节点的 Encryption 参数不完整、格式无效或认证类型不一致；请通过加密模式选择重新生成。'
-    jq -f "$XL_APP/lib/client.jq" <<< "$model"
+    jq -L "$XL_APP/lib" --arg version "$(xl_installed_core_version "$XL_GEN/core")" -f "$XL_APP/lib/client.jq" <<< "$model"
 }
 xl_client_config_model() {
     local outbound; outbound=$(xl_client_outbound)
@@ -36,7 +39,7 @@ xl_client_json() { xl_snapshot "$1" | xl_client_config_model; }
 xl_mihomo_object() {
     local model; model=$(cat)
     xl_vless_pair_valid <<< "$model" >/dev/null || xl_die '此 VLESS 节点的 Encryption 参数不完整、格式无效或认证类型不一致；请通过加密模式选择重新生成。'
-    jq -e -f "$XL_APP/lib/mihomo.jq" <<< "$model"
+    jq -e -L "$XL_APP/lib" -f "$XL_APP/lib/mihomo.jq" <<< "$model"
 }
 xl_yaml_node() {
     # YAML accepts JSON values; a JSON flow mapping is a valid YAML list item.
@@ -69,7 +72,10 @@ xl_share_model() {
             fi
             case $transport in ws) query+="&path=$(xl_uri "$(jq -r '.ws.path // "/"' <<< "$model")")&host=$(xl_uri "$(jq -r '.ws.headers.Host // ""' <<< "$model")")";;
                 grpc) query+="&serviceName=$(xl_uri "$(jq -r '.grpc.serviceName // ""' <<< "$model")")";;
-                xhttp) query+="&path=$(xl_uri "$(jq -r '.xhttp.path // "/"' <<< "$model")")&host=$(xl_uri "$(jq -r '.xhttp.host // ""' <<< "$model")")&mode=$(jq -r '.xhttp.mode // "auto"' <<< "$model")"; if jq -e '.xhttp.extra!=null' <<< "$model" >/dev/null; then query+="&extra=$(xl_uri "$(jq -c .xhttp.extra <<< "$model")")"; fi;; esac
+                xhttp)
+                    query+="&path=$(xl_uri "$(jq -r '.xhttp.path // "/"' <<< "$model")")&host=$(xl_uri "$(jq -r '.xhttp.host // ""' <<< "$model")")&mode=$(jq -r '.xhttp.mode // "auto"' <<< "$model")"
+                    value=$(jq -ac -L "$XL_APP/lib" 'include "xhttp"; .xhttp|xhttp_share_extra' <<< "$model") || return 1
+                    [[ $value == '{}' ]] || query+="&extra=$(xl_uri "$value")";; esac
             [[ $proto == trojan ]] || password=$uuid
             printf '%s://%s@%s?%s#%s\n' "$proto" "$password" "$endpoint" "$query" "$name"
             ;;
@@ -89,7 +95,7 @@ xl_share_model() {
     esac
 }
 xl_node_show() {
-    local id=$1 model; model=$(xl_snapshot "$id")
+    local id=$1 model; model=$(xl_snapshot "$id") || return 1
     jq 'del(.stream,.inbound,.decryption)' <<< "$model"
     printf '运行状态：%s\n\n分享链接：\n' "$(xl_runtime_state "$XL_GEN")"
     xl_share_model "$model" || true
@@ -98,16 +104,40 @@ xl_node_show() {
     printf '\nXray 客户端 JSON：xl export %s xray\n' "$id"
 }
 xl_export() {
-    local id=$1 format=${2:-yaml} model
+    local id=$1 format=${2:-yaml} model options
+    shift
+    if (( $# )); then shift; fi
     if [[ $id == all ]]; then
-        [[ $format == yaml ]] || xl_die '批量导出格式为 yaml。'
-        local result='' item
-        while IFS= read -r item; do
-            model=$(xl_snapshot "$item")
+        [[ $format == yaml && $# == 0 ]] || xl_die '批量导出使用 xl export all yaml。'
+        local result='' item rows row
+        rows=$(jq -c -L "$XL_APP/lib" 'include "model"; yaml_node_names' "$XL_GEN/meta.json") || return 1
+        [[ -n $rows ]] || return 0
+        while IFS= read -r row; do
+            item=$(jq -r .id <<< "$row")
+            model=$(xl_snapshot "$item") || return 1
+            model=$(jq -c --argjson row "$row" '.name=$row.name' <<< "$model") || return 1
             result+="$(xl_yaml_node <<< "$model")"$'\n' || xl_die "节点 $item 无法转换；未输出不完整结果。"
-        done < <(jq -r '.nodes|keys[]' "$XL_GEN/meta.json")
+        done <<< "$rows"
         printf '%s' "$result"; return
     fi
-    model=$(xl_snapshot "$id")
+    model=$(xl_snapshot "$id") || return 1
+    if (( $# )); then
+        options=$(xl_opts "$@") || return 1
+        model=$(jq -ec -L "$XL_APP/lib" --argjson p "$options" '
+          include "xhttp";
+          if .transport!="xhttp" or ($p|keys-["mode","xmux"])!=[] then error("单次导出仅支持 XHTTP 的 mode 和 xmux") else . end |
+          (.xhttp.mode // "auto") as $inbound_mode |
+          (if $p.mode=="auto" then $p + {mode:$inbound_mode} else $p end) as $options |
+          if ($options|has("mode")) and $inbound_mode!="auto" and $inbound_mode!=$options.mode
+             and ([$inbound_mode,$options.mode]!=["stream-up","stream-one"])
+          then error("此入站限定了 XHTTP 模式，需先修改节点") else . end |
+          .xhttp |= with_xhttp_options($options) |
+          (if .stream.xhttpSettings==null and .stream.splithttpSettings!=null then "splithttpSettings" else "xhttpSettings" end) as $key |
+          .stream[$key]=.xhttp' <<< "$model") || return 1
+        # A mode can also conflict with a manually configured downloadSettings or uplink method.
+        xl_client_config_model <<< "$model" | timeout 30 "$XL_GEN/core" run -test -format json -config stdin: >/dev/null || {
+            xl_note '当前核心拒绝这组客户端导出参数。'; return 1
+        }
+    fi
     case $format in yaml) xl_yaml_node <<< "$model";; link) xl_share_model "$model";; xray) xl_client_config_model <<< "$model";; json) jq 'del(.stream,.inbound,.decryption)' <<< "$model";; *) xl_die '格式：yaml / link / xray / json';; esac
 }

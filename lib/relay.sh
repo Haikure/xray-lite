@@ -6,7 +6,8 @@ xl_token_pass() {
 }
 xl_token_export() (
     local id=$1 passfile=$2 model outbound dir key mac
-    xl_token_pass "$passfile"; model=$(xl_snapshot "$id"); outbound=$(xl_client_outbound <<< "$model")
+    xl_token_pass "$passfile"; model=$(xl_snapshot "$id") || return 1
+    outbound=$(xl_client_outbound <<< "$model") || return 1
     dir=$(mktemp -d); trap 'rm -rf -- "$dir"' EXIT
     # Encrypt-then-MAC; independent PBKDF2 key and a unique MAC salt.
     openssl rand 8 > "$dir/salt"
@@ -35,11 +36,14 @@ xl_token_decode() (
     jq '.outbound' "$dir/plain" > "$output"
 )
 xl_relay_import_edit() {
-    local id=$1 file=$2 gen=$3
+    local id=$1 file=$2 gen=$3 version
     [[ $id =~ ^[a-zA-Z0-9_-]+$ ]] || xl_die '出口 ID 无效。'
     xl_validate_json "$file"
-    jq -e '.protocol=="vless" or .protocol=="trojan" or .protocol=="hysteria" or .protocol=="shadowsocks" or .protocol=="socks" or .protocol=="freedom" or .protocol=="blackhole"' "$file" >/dev/null || xl_die '出口协议不在纯 Xray 支持范围。'
-    xl_jq "$gen/config.json" --arg tag "xlo-$id" --slurpfile o "$file" '.outbounds|=map(select(.tag!=$tag)) | .outbounds += [($o[0]|.tag=$tag)]'
+    jq -e '(.protocol|ascii_downcase) as $p | ["vless","trojan","hysteria","shadowsocks","socks","freedom","blackhole"] | index($p)!=null' "$file" >/dev/null || xl_die '出口协议不在纯 Xray 支持范围。'
+    version=$(xl_installed_core_version "$gen/core")
+    xl_jq "$gen/config.json" -L "$XL_APP/lib" --arg version "$version" --arg tag "xlo-$id" --slurpfile o "$file" '
+      include "outbound"; .outbounds |= map(select(.tag!=$tag)) |
+      .outbounds += [($o[0] | .tag=$tag | outbound_for($version|core_version))]'
 }
 xl_relay_token_edit() {
     local id=$1 file=$2 pass=$3 gen=$4

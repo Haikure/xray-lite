@@ -62,7 +62,7 @@ xl_opts() {
     while (( $# )); do
         [[ $# -ge 2 && $1 == --* ]] || xl_die "参数需要 --名称 值：$1"
         key=${1#--}; key=${key//-/_}
-        result=$(jq -cn --argjson o "$result" --arg k "$key" --arg v "$2" '$o+{($k):$v}')
+        result=$(jq -cn --argjson o "$result" --arg k "$key" --arg v "$2" '$o+{($k):(if $k=="xmux" then $v|fromjson else $v end)}') || return 1
         shift 2
     done
     printf '%s\n' "$result"

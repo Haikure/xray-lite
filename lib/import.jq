@@ -1,11 +1,25 @@
 # Parse third-party URIs without eval or external interpreters.
+# Decode a run of %HH bytes as UTF-8, including on jq versions without @urid.
+def decode_percent_run:
+  def hex_byte: ascii_downcase | explode | map(if .<=57 then .-48 else .-87 end) | .[0]*16 + .[1];
+  def invalid: error("百分号编码包含无效的 UTF-8");
+  reduce (.[1:] | split("%")[] | hex_byte) as $byte ({out:[], left:0};
+    if .left>0 then
+      if $byte<128 or $byte>191 then invalid else . end |
+      .code = (.code*64 + $byte-128) | .left-=1 |
+      if .left>0 then .
+      elif .code<.minimum or .code>1114111 or (.code>=55296 and .code<=57343) then invalid
+      else .out += [.code] end
+    elif $byte<128 then .out += [$byte]
+    elif $byte>=194 and $byte<=223 then .left=1 | .code=($byte-192) | .minimum=128
+    elif $byte>=224 and $byte<=239 then .left=2 | .code=($byte-224) | .minimum=2048
+    elif $byte>=240 and $byte<=244 then .left=3 | .code=($byte-240) | .minimum=65536
+    else invalid end) |
+  if .left==0 then .out|implode else invalid end;
 def urldecode:
-  explode as $a |
-  reduce range(0;length) as $i ({out:[],skip:0};
-    if .skip>0 then .skip-=1 elif $a[$i]==37 then
-      ([$a[$i+1],$a[$i+2]]|implode|ascii_downcase|explode|map(if .>=48 and .<=57 then .-48 elif .>=97 and .<=102 then .-87 else error("百分号编码无效") end)) as $hex |
-      .out += [($hex[0]*16+$hex[1])]|.skip=2
-    else .out+=[$a[$i]] end) | .out|implode;
+  if test("%(?![0-9A-Fa-f]{2})") then error("百分号编码无效") else
+    gsub("(?<bytes>(?:%[0-9A-Fa-f]{2})+)"; .bytes|decode_percent_run)
+  end;
 input | capture("^(?<scheme>[a-zA-Z0-9]+)://(?<body>[^#]*)(?:#(?<name>.*))?$") as $url |
 ($url.body|split("?")) as $parts |
 ($parts[1] // "" | split("&") | map(select(length>0)|split("=")|{key:.[0],value:(.[1:]|join("=")|urldecode)}) | from_entries) as $q |
@@ -15,11 +29,12 @@ input | capture("^(?<scheme>[a-zA-Z0-9]+)://(?<body>[^#]*)(?:#(?<name>.*))?$") a
 ($q.type // "tcp") as $net |
 ($q.security // (if $url.scheme=="trojan" or $url.scheme=="hysteria2" or $url.scheme=="hy2" then "tls" else "none" end)) as $sec |
 {protocol:(if $url.scheme=="ss" then "shadowsocks" elif $url.scheme=="socks5" then "socks" elif $url.scheme=="hy2" or $url.scheme=="hysteria2" then "hysteria" else $url.scheme end),
- settings:(if $url.scheme=="vless" then {vnext:[{address:$server,port:$port,users:[{id:($a.auth|urldecode),encryption:($q.encryption // "none"),flow:($q.flow // "")}]}]}
- elif $url.scheme=="trojan" then {servers:[{address:$server,port:$port,password:($a.auth|urldecode)}]}
- elif $url.scheme=="hysteria2" or $url.scheme=="hy2" then {version:2,address:$server,port:$port}
- elif $url.scheme=="ss" then ($a.auth|gsub("-";"+")|gsub("_";"/")|@base64d|capture("^(?<method>[^:]+):(?<password>.*)$")) as $ss | {servers:[{address:$server,port:$port,method:$ss.method,password:$ss.password}]}
- elif $url.scheme=="socks5" then ($a.auth|split(":")) as $user | {servers:[{address:$server,port:$port,users:[{user:($user[0]|urldecode),pass:($user[1:]|join(":")|urldecode)}]}]}
+ settings:({address:$server,port:$port} +
+ if $url.scheme=="vless" then {id:($a.auth|urldecode),encryption:($q.encryption // "none"),flow:($q.flow // "")}
+ elif $url.scheme=="trojan" then {password:($a.auth|urldecode)}
+ elif $url.scheme=="hysteria2" or $url.scheme=="hy2" then {version:2}
+ elif $url.scheme=="ss" then ($a.auth|gsub("-";"+")|gsub("_";"/")|@base64d|capture("^(?<method>[^:]+):(?<password>.*)$"))
+ elif $url.scheme=="socks5" then ($a.auth|split(":")) as $user | {user:($user[0]|urldecode),pass:($user[1:]|join(":")|urldecode)}
  else error("不支持的分享协议："+$url.scheme) end),
  streamSettings:{network:$net,security:$sec}} |
  if $sec=="reality" then .streamSettings.realitySettings={serverName:($q.sni // $server),fingerprint:($q.fp // "chrome"),publicKey:$q.pbk,shortId:($q.sid // "")}

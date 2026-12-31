@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 xl_installed_core_version() {
-    local binary="$XL_STATE/current/core" output
+    local binary=${1:-"$XL_STATE/current/core"} output
     [[ -x $binary ]] || { printf '未安装'; return 0; }
     if ! output=$("$binary" version 2>/dev/null); then printf '未知'; return 0; fi
     output=${output%%$'\n'*}
@@ -145,6 +145,32 @@ xl_reality_target_host() {
     fi
     printf '%s\n' "$_target_host"
 }
+xl_prompt_xmux() {
+    local _output=$1 _current=$2 _mux='{}' _key _value _default _label
+    xl_note '范围可填 8 或 8-16。并发流数和连接数择一启用，输入 - 恢复核心默认。'
+    for _key in maxConcurrency maxConnections cMaxReuseTimes hMaxRequestTimes hMaxReusableSecs hKeepAlivePeriod; do
+        _default=$(jq -r --arg k "$_key" '.[$k] // "-"' <<< "$_current")
+        case $_key in
+            maxConcurrency) _label='每条连接的并发流数';; maxConnections) _label='连接数';;
+            cMaxReuseTimes) _label='连接复用次数';; hMaxRequestTimes) _label='HTTP 请求次数';;
+            hMaxReusableSecs) _label='可复用秒数';; hKeepAlivePeriod) _label='保活间隔（整数秒）';;
+        esac
+        xl_prompt "$_label $_key" _value "$_default" || return 1
+        [[ $_value != - ]] || continue
+        _mux=$(jq -c --arg k "$_key" --arg v "$_value" '.[$k]=(if $k=="hKeepAlivePeriod" then $v|tonumber else $v end)' <<< "$_mux") || return 1
+    done
+    printf -v "$_output" '%s' "$_mux"
+}
+xl_xhttp_export_interactive() {
+    local id=$1 model format mode mux
+    model=$(xl_read xl_node_edit_snapshot "$id") || return 1
+    [[ $(jq -r .transport <<< "$model") == xhttp ]] || return 0
+    xl_prompt '自定义本次 XHTTP 导出（link / xray / yaml，回车返回）' format || return 0
+    case $format in '') return 0;; link|xray|yaml) ;; *) xl_note '格式无效。'; return 1;; esac
+    xl_prompt 'XHTTP 模式 auto / packet-up / stream-up / stream-one' mode "$(jq -r '.xhttp.mode // "auto"' <<< "$model")" || return 0
+    xl_prompt_xmux mux "$(jq -c -L "$XL_APP/lib" 'include "xhttp"; .xhttp|xhttp_extra|.xmux // {}' <<< "$model")" || return 0
+    xl_read xl_export "$id" "$format" --mode "$mode" --xmux "$mux"
+}
 xl_node_edit_interactive() {
     local id=${1:-} choice field value patch model protocol transport security vless_enc mask flow flow_default sync target_host
     [[ -n $id ]] || xl_pick_node id || return 0
@@ -168,6 +194,7 @@ xl_node_edit_interactive() {
             ws|xhttp) printf '%s\n' '   9 传输路径           10 Host';;
             grpc) printf '%s\n' '  11 gRPC服务名';;
         esac
+        if [[ $transport == xhttp ]]; then printf '  27 XHTTP 模式（%s）   28 XMUX 复用参数\n' "$(jq -r '.xhttp.mode // "auto"' <<< "$model")"; fi
         if [[ $security == tls ]]; then printf '%s\n' '  12 证书和私钥'; fi
         if [[ $security == reality ]]; then printf '%s\n' '  13 Reality目标        14 Short ID           15 Reality私钥'; fi
         if [[ $protocol == shadowsocks ]]; then printf '%s\n' '  16 SS算法'; fi
@@ -233,6 +260,17 @@ xl_node_edit_interactive() {
                 [[ $value != keep ]] || continue
                 [[ $value != "$mask" ]] || { xl_note 'Encryption 流量外观未改变。'; continue; }
                 patch=$(jq -cn --arg value "$value" '{vless_enc_mask:$value}')
+                xl_menu_file_command "$patch" node set "$id" || true
+                continue;;
+            27|28)
+                [[ $transport == xhttp ]] || { xl_note '此选项仅适用于 XHTTP。'; continue; }
+                if [[ $choice == 27 ]]; then
+                    xl_prompt 'XHTTP 模式 auto / packet-up / stream-up / stream-one' value "$(jq -r '.xhttp.mode // "auto"' <<< "$model")" || return 0
+                    patch=$(jq -cn --arg mode "$value" '{mode:$mode}')
+                else
+                    xl_prompt_xmux value "$(jq -c -L "$XL_APP/lib" 'include "xhttp"; .xhttp|xhttp_extra|.xmux // {}' <<< "$model")" || return 0
+                    patch=$(jq -cn --argjson mux "$value" '{xmux:$mux}')
+                fi
                 xl_menu_file_command "$patch" node set "$id" || true
                 continue;;
             *) xl_note '选择无效。'; continue;;

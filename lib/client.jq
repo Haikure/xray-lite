@@ -1,3 +1,4 @@
+include "outbound";
 def stream:
   . as $n |
   .stream |
@@ -10,15 +11,16 @@ def stream:
   else . end;
 . as $n |
 {tag:("xl-out-"+.id),protocol:.protocol,
- settings:(if .protocol=="vless" then {vnext:[{address:.server,port:.port,users:[{id:.uuid,encryption:(.encryption // "none"),flow:.flow}]}]}
-   elif .protocol=="trojan" then {servers:[{address:.server,port:.port,password:.password}]}
-   elif .protocol=="hysteria" then {version:2,address:.server,port:.port}
-   elif .protocol=="shadowsocks" then {servers:[{address:.server,port:.port,method:.cipher,password:.password}]}
-   elif .protocol=="socks" then {servers:[{address:.server,port:.port,users:[{user:.username,pass:.password}]}]}
+ settings:({address:.server,port:.port} +
+   if .protocol=="vless" then {id:.uuid,encryption:(.encryption // "none"),flow:.flow}
+   elif .protocol=="trojan" then {password:.password}
+   elif .protocol=="hysteria" then {version:2}
+   elif .protocol=="shadowsocks" then {method:.cipher,password:.password}
+   elif .protocol=="socks" then {user:.username,pass:.password}
    else error("不支持的协议") end),streamSettings:stream} |
 if $n.protocol=="hysteria" then .streamSettings.hysteriaSettings.auth=$n.password |
   if ($n.public_ports|length)>1 then
   .streamSettings.finalmask.udp=((.streamSettings.finalmask.udp // [] | map(select(.type!="udphop"))) +
       [{type:"udphop",settings:{mode:"intervalRemote",interval:30,remotePorts:($n.public_ports|map(tostring)|join(","))}}])
   else . end
-else . end
+else . end | outbound_for($version|core_version)

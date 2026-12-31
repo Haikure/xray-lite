@@ -1,3 +1,4 @@
+include "xhttp";
 def truth: .==true or .=="true";
 $spec as $o |
 ($o.protocol // "vless") as $protocol |
@@ -17,7 +18,7 @@ if $protocol=="shadowsocks" or $protocol=="socks" then . else
  elif $sec!="none" then error("不支持的安全层") else . end |
  if $net=="ws" then .streamSettings.wsSettings={path:($o.path // "/xl"),host:($o.host // $sni)}
  elif $net=="grpc" then .streamSettings.grpcSettings={serviceName:($o.service_name // "xl")}
- elif $net=="xhttp" then .streamSettings.xhttpSettings={path:($o.path // "/xl"),host:($o.host // $sni),mode:($o.mode // "auto")}
+ elif $net=="xhttp" then .streamSettings.xhttpSettings=({path:($o.path // "/xl"),host:($o.host // $sni),mode:"auto"} | with_xhttp_options($o))
  elif $net=="hysteria" then .streamSettings.hysteriaSettings={version:2}
  else . end
 end
